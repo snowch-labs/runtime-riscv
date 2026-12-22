@@ -59,5 +59,5 @@ The three workflows have run only in tests with a stand-in for GitHub. The first
 
 ## Reviews
 
-- [ ] The exact snapshot bytes, for licences
+- [x] The exact snapshot bytes, for licences: `machine.gz` with SHA-256 `59ad2a37…`, in `release/assets.json`
 - [ ] The final candidate

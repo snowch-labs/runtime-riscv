@@ -469,7 +469,10 @@ test('a full device drops the copy, never the answer', async () => {
   caches.all.set(frame.cacheName(BASE), new FakeCache(1));
   const w = worker({caches});
   assert.equal(await w.request(BASE + 'worker.mjs'), 'module worker.mjs');
-  assert.deepEqual([...w.cache().map.keys()], [BASE + 'index.html'], 'one notice fitted; nothing else was kept');
+  // The notices are fetched side by side, so any of them can be the first.
+  const kept = [...w.cache().map.keys()].map((url) => url.slice(BASE.length));
+  assert.equal(kept.length, 1);
+  assert.ok(NOTICES.includes(kept[0]), `one notice fitted; nothing else was kept: ${kept}`);
 });
 
 test('a cache removed while the worker lives gets its notices again before any other file', async () => {

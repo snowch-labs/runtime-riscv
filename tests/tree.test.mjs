@@ -143,7 +143,7 @@ test('a job of a workflow runs only when it may', () => {
     'pages.yml': {
       plan: ['', `${main} && (github.event_name == 'workflow_dispatch' || (${after}`],
       site: ['plan', "needs.plan.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'"],
-      deploy: ['site', ''], check: ['[plan, deploy]', '']},
+      deploy: ['[plan, site]', ''], check: ['[plan, deploy]', '']},
     'weekly.yml': {
       gate: ['', main], check: ['gate', "needs.gate.outputs.run == 'true'"],
       report: ['[gate, check]', "${{ !cancelled() && needs.gate.outputs.run == 'true' }}"]}};
@@ -163,4 +163,9 @@ test('a job of a workflow runs only when it may', () => {
   assert.match(pages, /\n    workflows: \[Release\]\n    types: \[completed\]\n    branches: \[main\]\n/);
   // A newer job that waits cancels an older one that waits. So a takedown does not queue with other deploys.
   assert.match(pages, /\n      group: pages-site-\$\{\{ github\.event_name \}\}\n      cancel-in-progress: false\n/);
+  // The last look is in the job that deploys, with nothing between them. It reads takedowns from the names of the runs.
+  const deploy = pages.slice(pages.indexOf('\n  deploy:\n'), pages.indexOf('\n  check:\n'));
+  assert.match(deploy, /hosting\.py look "\$RUNNER_TEMP\/plan\.json"\n        env:\n(?:          .*\n)+      - id: deploy\n        uses: actions\/deploy-pages@/);
+  assert.doesNotMatch(pages, /continue-on-error/);
+  assert.match(pages, /^run-name: \$\{\{ github\.event_name == 'workflow_dispatch' && format\('Take down \{0\}', inputs\.suspend\) \|\| 'Pages' \}\}$/m);
 });
