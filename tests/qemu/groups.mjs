@@ -163,6 +163,97 @@ function mixedFloat(seed, count) {
   });
 }
 
+// 16-bit instructions. c() switches them on for one line only. After an odd number of them, the
+// 32-bit instructions that follow start at an address that is not a multiple of 4: that is tested too.
+const c = line => `  .option rvc\n  ${line}\n  .option norvc`;
+const SMALL = ['x8', 'x9', 'x10', 'x11', 'x12', 'x13', 'x14', 'x15'];      // the registers most of them can name
+const steps = (from, to, by) => Array.from({length: Math.floor((to - from) / by) + 1}, (_, i) => from + i * by);
+const SPREAD = [1n, -1n, 0x7fffffffn, 0x80000000n, 0x7fffffffffffffffn, 0x0123456789abcdefn];
+function compressed() {
+  const list = [], add = (name, code) => list.push({name, code});
+  for (const n of steps(-32, 31, 1)) {
+    add(`c.li ${n}`, c(`c.li a0, ${n}`));
+    for (const a of [5n, -0x80000000n, 0x7ffffffffffffff0n]) {
+      if (n) add(`c.addi ${hex(a)}, ${n}`, `${li('a0', a)}\n${c(`c.addi a0, ${n}`)}`);
+      add(`c.addiw ${hex(a)}, ${n}`, `${li('a7', a)}\n${c(`c.addiw a7, ${n}`)}`);
+      add(`c.andi ${hex(a)}, ${n}`, `${li('a5', a)}\n${c(`c.andi a5, ${n}`)}`);
+    }
+  }
+  for (const n of [...steps(1, 31, 1), ...steps(0xfffe0, 0xfffff, 1)]) add(`c.lui ${n}`, c(`c.lui a1, ${n}`));
+  for (const n of steps(1, 63, 1)) for (const a of [-0x7edcba9876543211n, 0x7edcba9876543210n]) for (const op of ['c.slli', 'c.srli', 'c.srai'])
+    add(`${op} ${hex(a)}, ${n}`, `${li('a2', a)}\n${c(`${op} a2, ${n}`)}`);
+  for (const op of ['c.sub', 'c.xor', 'c.or', 'c.and', 'c.subw', 'c.addw', 'c.mv', 'c.add']) {
+    list.push(...pairs(SPREAD, (a, b) => ({name: `${op} ${hex(a)}, ${hex(b)}`, code: `${li('s0', a)}\n${li('a5', b)}\n${c(`${op} s0, a5`)}`})));
+    for (const reg of SMALL) add(`${op} ${reg}, a3`, `${li(reg, 0x55n)}\n${li('a3', -9n)}\n${c(`${op} ${reg}, a3`)}`);
+  }
+  for (const reg of REGS.filter(name => name !== 'x0')) {
+    const other = reg === 'x31' ? 'x30' : 'x31';
+    add(`c.mv ${reg}, ${other}`, `${li(other, 0x1234567n)}\n${c(`c.mv ${reg}, ${other}`)}`);
+    add(`c.add ${other}, ${reg}`, `${li(reg, 0x1234567n)}\n${c(`c.add ${other}, ${reg}`)}`);
+    add(`c.li ${reg}`, c(`c.li ${reg}, -3`));
+    add(`c.jr ${reg}`, `  la ${reg}, 1f\n${c(`c.jr ${reg}`)}\n  li a2, 2\n1:`);
+    add(`c.jalr ${reg}`, `  la ${reg}, 1f\n${c(`c.jalr ${reg}`)}\n  li a2, 2\n1:`);
+  }
+  // Hints: they name x0, or shift by 0, and must do nothing.
+  for (const [name, half] of [['c.nop', 0x0001], ['c.nop 5', 0x0015], ['c.addi a0, 0', 0x0501], ['c.li x0, 3', 0x400d], ['c.lui x0, 1', 0x6005], ['c.mv x0, a0', 0x802a], ['c.add x0, a0', 0x902a], ['c.slli a0, 0', 0x0502]])
+    add('hint: ' + name, `  li a0, 77\n  .half ${half}`);
+  // Loads and stores, at every offset.
+  for (const [op, by, reg] of [['w', 4, 'a4'], ['d', 8, 'a4'], ['fd', 8, 'fa4']]) {
+    const load = op === 'fd' ? 'c.fld' : 'c.l' + op, store = op === 'fd' ? 'c.fsd' : 'c.s' + op, value = op === 'fd' ? lf(reg, 0x0123456789abcdefn) : li(reg, 0x0123456789abcdefn);
+    for (const n of steps(0, 31 * by, by)) {
+      add(`${load} ${n}`, `  la a1, middle\n${c(`${load} ${reg}, ${n}(a1)`)}`);
+      add(`${store} ${n}`, `  la a1, middle\n${value}\n${c(`${store} ${reg}, ${n}(a1)`)}`);
+    }
+    // sp points into the area for one instruction, and then back.
+    const wide = op === 'fd' ? 'fs11' : 's11', put = op === 'fd' ? lf(wide, 0x76543210fedcba98n) : li(wide, 0x76543210fedcba98n);
+    for (const n of steps(0, 63 * by, by)) {
+      add(`${load}sp ${n}`, `  mv a0, sp\n  la sp, middle\n${c(`${load}sp ${wide}, ${n}(sp)`)}\n  mv sp, a0`);
+      add(`${store}sp ${n}`, `${put}\n  mv a0, sp\n  la sp, middle\n${c(`${store}sp ${wide}, ${n}(sp)`)}\n  mv sp, a0`);
+    }
+  }
+  for (const n of steps(4, 1020, 4)) add(`c.addi4spn ${n}`, c(`c.addi4spn a3, sp, ${n}`));
+  for (const n of steps(-512, 496, 16)) if (n) add(`c.addi16sp ${n}`, `  mv a0, sp\n${c(`c.addi16sp sp, ${n}`)}\n  mv a1, sp\n  mv sp, a0`);
+  // Jumps and branches, near and as far as they reach: 2 KB for c.j, 256 bytes for the branches.
+  const skip = n => `  .option rvc\n  .fill ${n}, 2, 0x0001\n  .option norvc\n`;    // n times c.nop
+  for (const [jump, value, sizes] of [['c.j', 0, [0, 1, 2, 5, 15, 31, 63, 127, 255, 511, 1000, 1021]], ...['c.beqz a0,', 'c.bnez a0,'].flatMap(op => [0, 1, 1 << 31].map(v => [op, v, [0, 1, 2, 5, 15, 31, 63, 100, 125]]))])
+    for (const n of sizes) {
+      add(`${jump} forward over ${n}, a0 = ${value}`, `  li a0, ${value}\n  li a2, 1\n${c(`${jump} 1f`)}\n${skip(n)}  .option rvc\n  c.li a2, 2\n  .option norvc\n1:`);
+      add(`${jump} back over ${n}, a0 = ${value}`, `  li a0, ${value}\n  li a2, 1\n  j 2f\n1: li a2, 5\n  j 3f\n${skip(Math.max(0, n - 4))}2:\n${c(`${jump} 1b`)}\n3:`);
+    }
+  // A 32-bit instruction in two halves, on both sides of a page boundary.
+  for (const code of ['li a0, 1365', 'ld a1, 0(sp)', 'jal a2, 1f'])
+    add(`${code} across a page boundary`, `  li a0, 0\n  j 2f\n  .balign 4096\n  .fill 2046, 2, 0x0001\n  .option rvc\n2: c.li a5, 3\n  .option norvc\n  ${code}\n  addi a0, a0, 1\n1:`);
+  return list;
+}
+// Random 16-bit and 32-bit integer instructions in one stream.
+function mixedCompressed(seed, count) {
+  const r = random(seed), any = REGS.filter(name => name !== 'x0'), nonzero = (from, to) => { let n; do n = from + r.below(to - from + 1); while (!n); return n; };
+  return Array.from({length: count}, () => {
+    const d = r.pick(any), s = r.pick(any), small = r.pick(SMALL), other = r.pick(SMALL), kind = r.below(8);
+    const line = kind === 0 ? `li ${d}, ${hex(r.word())}` : kind === 1 ? `${r.pick([...ADD, ...LOGIC, ...MUL])} ${d}, ${s}, ${r.pick(any)}` : '';
+    if (line) return {name: line, code: '  ' + line};
+    const half = kind === 2 ? `c.addi ${d}, ${nonzero(-32, 31)}` : kind === 3 ? `c.addiw ${d}, ${r.below(64) - 32}` : kind === 4 ? `c.andi ${small}, ${r.below(64) - 32}` :
+      kind === 5 ? `${r.pick(['c.mv', 'c.add'])} ${d}, ${s}` : kind === 6 ? (r.below(2) ? `c.slli ${d}, ${nonzero(1, 63)}` : `${r.pick(['c.srli', 'c.srai'])} ${small}, ${nonzero(1, 63)}`) :
+      `${r.pick(['c.sub', 'c.xor', 'c.or', 'c.and', 'c.subw', 'c.addw'])} ${small}, ${other}`;
+    return {name: half, code: c(half)};
+  });
+}
+// Loads and stores at addresses that are not a multiple of their size: in the middle of the
+// area, and across each kind of boundary there, a page's included. lr, sc and amo must fail
+// at such an address, so they are not here.
+function misaligned() {
+  const list = [], sizes = {h: 2, w: 4, d: 8};
+  const page = '  la a0, area+4096\n  lui a1, 0xfffff\n  and a0, a0, a1';       // the page boundary in the area
+  for (const [where, base] of [['', '  la a0, middle'], [' at a page boundary', page]]) for (const at of steps(-9, 9, 1)) {
+    for (const op of ['lh', 'lhu', 'lw', 'lwu', 'ld']) if (at % sizes[op[1]]) list.push({name: `${op} ${at}${where}`, code: `${base}\n  ${op} a2, ${at}(a0)`});
+    for (const op of ['sh', 'sw', 'sd']) if (at % sizes[op[1]]) for (const value of [0x0123456789abcdefn, -2n])
+      list.push({name: `${op} ${at}${where}`, code: `${base}\n${li('a2', value)}\n  ${op} a2, ${at}(a0)`});
+    for (const [load, store, size] of [['flw', 'fsw', 4], ['fld', 'fsd', 8]]) if (at % size)
+      list.push({name: `${load} ${at}${where}`, code: `${base}\n  ${load} fa2, ${at}(a0)`}, {name: `${store} ${at}${where}`, code: `${base}\n${lf('fa2', 0x8899aabbccddeeffn)}\n  ${store} fa2, ${at}(a0)`});
+  }
+  return list;
+}
+
 export const GROUPS = [
   {name: 'integer-add', covers: 'add, sub, addi, lui, auipc and their 32-bit forms', cases: () => [...ADD.flatMap(both), ...immediate('addi', IMMEDIATES), ...immediate('addiw', IMMEDIATES), ...reuse(ADD),
     ...[...[0, 1, 0x7ffff, 0x80000, 0xfffff], ...Array.from({length: 20}, (_, i) => 1 << i), ...Array.from({length: 20}, (_, i) => 0xfffff ^ 1 << i), 0x12345, 0xabcde, 0x55555, 0xaaaaa].flatMap(n => [{name: `lui ${n}`, code: `  lui a0, ${n}`}, {name: `auipc ${n}`, code: `  auipc a0, ${n}`}])]},
@@ -177,15 +268,16 @@ export const GROUPS = [
   {name: 'double', covers: 'D: the same for double precision', cases: () => single('d')},
   {name: 'convert', covers: 'every conversion and move between integer, single and double', cases: convert},
   {name: 'float-status', covers: 'reads and writes of fcsr, frm and fflags', cases: status},
+  {name: 'compressed', covers: 'C: every 16-bit instruction but c.ebreak, with every offset and immediate, hints, and 32-bit instructions between them', area: AREA, cases: compressed},
+  {name: 'misaligned', covers: 'loads and stores of 2, 4 and 8 bytes, floating point ones too, at every address that is not a multiple of their size, across a page boundary too', area: AREA, cases: misaligned},
   {name: 'mixed-integer', covers: 'random mixtures of the integer and M instructions over all registers', cases: () => [1, 2, 3, 4, 5, 6].flatMap(seed => mixedInteger(seed, LONG))},
+  {name: 'mixed-compressed', covers: 'random mixtures of 16-bit and 32-bit integer instructions', cases: () => [1, 2, 3, 4, 5, 6].flatMap(seed => mixedCompressed(seed, LONG))},
   {name: 'mixed-float', covers: 'random mixtures of the F and D instructions over all registers', cases: () => [1, 2, 3, 4, 5, 6].flatMap(seed => mixedFloat(seed, LONG))},
 ];
 const LONG = 600;                  // frame.mjs splits groups into programs of this many cases
 
 // Not compared today. The README says so too.
 export const NOT_COMPARED = [
-  {name: 'compressed', why: '16-bit instructions (C). Linux and the tools use them. Lesson programs do not.'},
   {name: 'paging', why: 'address translation, page faults, privilege modes and interrupts. QEMU user mode has none of these, so they need QEMU system mode.'},
-  {name: 'misaligned', why: 'loads and stores at addresses that are not a multiple of their size.'},
   {name: 'counters', why: 'cycle, time and instret. Their values differ between machines by design.'},
 ];

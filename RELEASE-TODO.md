@@ -44,7 +44,8 @@ that does it.
 
 ## The runtime
 
-- [ ] Compare compressed instructions, misaligned addresses and paging with QEMU. Paging needs QEMU's system mode.
+- [x] Compare compressed instructions and misaligned addresses with QEMU
+- [ ] Compare paging with QEMU. It needs QEMU's system mode.
 - [ ] Make `getrandom` quick: call it once in `runtime/tools/mksnap.mjs` before the machine is saved. This changes the snapshot, so do it with its next rebuild.
 - [ ] Move the trial lesson pages to the new engine. They still use an older copy, without the time-limit fix and `stop`.
 - [ ] Typed input. The time a program waits for the learner must not count towards its limit.
