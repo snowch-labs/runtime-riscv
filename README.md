@@ -108,16 +108,17 @@ manual to see which one is wrong.
 | `double` | the same for double precision |
 | `convert` | conversions and moves between integer, single and double |
 | `float-status` | reads and writes of fcsr, frm and fflags |
+| `compressed` | every 16-bit instruction but `c.ebreak`, with every offset and immediate, hints, jumps and branches over 9 to 12 distances each way up to their reach, and 32-bit instructions between them, across a page boundary too |
+| `misaligned` | loads and stores of 2, 4 and 8 bytes at every address that is not a multiple of their size, across a page boundary too. `lr`, `sc` and the amo instructions must fail there; that is not compared |
 | `mixed-integer` | random mixtures of integer instructions over all registers |
+| `mixed-compressed` | random mixtures of 16-bit and 32-bit integer instructions |
 | `mixed-float` | random mixtures of floating point instructions over all registers |
 
 ### Not compared yet
 
 | Group | Why it matters |
 |---|---|
-| `compressed` | 16-bit instructions. Linux and the tools use them. Lesson programs do not |
 | `paging` | Address translation, page faults, privilege modes and interrupts. These need QEMU's system mode |
-| `misaligned` | Loads and stores at addresses that are not a multiple of their size |
 | `counters` | cycle, time and instret. Their values differ by design |
 
 To add a group, add an entry to `tests/qemu/groups.mjs` and a row above. A test
