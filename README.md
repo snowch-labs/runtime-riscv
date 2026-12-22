@@ -33,6 +33,7 @@ Apache-2.0 with the LLVM exception, and public domain). The licence texts are in
 | `runtime/js/` | The page's side. [INTERFACE.md](runtime/js/INTERFACE.md) is what lessons rely on |
 | `runtime/tools/` | Saves the machine, collects and checks sources, lists release files |
 | `release/assets.json` | Every file a release must carry |
+| `release/site.json` | The version, and where it is served |
 | `tests/` | The engine's tests, the comparison with QEMU, and checks of this repository |
 
 No binary and no third-party archive is in git. They are release files.
