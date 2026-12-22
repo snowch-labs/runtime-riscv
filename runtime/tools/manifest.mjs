@@ -36,14 +36,15 @@ tools, the build stops. \`ALLOW_OTHER_TOOLS=1 runtime/build.sh\` goes on with th
 
 Change what you like and run \`runtime/build.sh\` again. It compiles and links every program from source: the emulator,
 Linux, BusyBox, musl, and binutils with its library parts. To change an archive's code, unpack the archive, change it,
-pack it again under the same name in \`downloads\`, and put its new size and SHA-256 in \`runtime/sources.json\`. The page
-checks \`machine.gz\` and \`rvemu.wasm\` only against \`machine.json\`, which the build writes. So the new files work in
-place of the old ones, in your own copy of the page. Three things to know when you try such a copy:
+pack it again under the same name in \`downloads\`, and put its new size and SHA-256 in \`runtime/sources.json\`.
+
+The new files work in place of the old ones, in your own copy of the page. Take \`offline-manifest.json\` out of that
+copy: it holds the old sizes and SHA-256, and the page would refuse the new files. Without it the page checks
+\`machine.gz\` and \`rvemu.wasm\` against \`machine.json\`, which the build writes. Three things more to know:
 
 - \`preview.py\` in the offline archive refuses changed files. Serve the folder with another web server on 127.0.0.1.
 - If the browser kept or saved an earlier copy at the same address, remove that first: clear the data of that site.
-- Saving for offline use reports the changed files as failed, until \`offline-manifest.json\` has their new sizes and
-  SHA-256. The machine starts and runs without that.
+- Saving for offline use needs \`offline-manifest.json\`. For that, put it back with the new sizes and SHA-256.
 
 ## The source files
 
