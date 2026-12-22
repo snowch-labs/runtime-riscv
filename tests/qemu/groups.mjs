@@ -268,7 +268,7 @@ export const GROUPS = [
   {name: 'double', covers: 'D: the same for double precision', cases: () => single('d')},
   {name: 'convert', covers: 'every conversion and move between integer, single and double', cases: convert},
   {name: 'float-status', covers: 'reads and writes of fcsr, frm and fflags', cases: status},
-  {name: 'compressed', covers: 'C: every 16-bit instruction but c.ebreak, with every offset and immediate, hints, and 32-bit instructions between them', area: AREA, cases: compressed},
+  {name: 'compressed', covers: 'C: every 16-bit instruction but c.ebreak, with every offset and immediate, jumps and branches over a choice of distances, hints, and 32-bit instructions between them', area: AREA, cases: compressed},
   {name: 'misaligned', covers: 'loads and stores of 2, 4 and 8 bytes, floating point ones too, at every address that is not a multiple of their size, across a page boundary too', area: AREA, cases: misaligned},
   {name: 'mixed-integer', covers: 'random mixtures of the integer and M instructions over all registers', cases: () => [1, 2, 3, 4, 5, 6].flatMap(seed => mixedInteger(seed, LONG))},
   {name: 'mixed-compressed', covers: 'random mixtures of 16-bit and 32-bit integer instructions', cases: () => [1, 2, 3, 4, 5, 6].flatMap(seed => mixedCompressed(seed, LONG))},

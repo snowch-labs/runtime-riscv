@@ -92,7 +92,7 @@ manual to see which one is wrong.
 | `double` | the same for double precision |
 | `convert` | conversions and moves between integer, single and double |
 | `float-status` | reads and writes of fcsr, frm and fflags |
-| `compressed` | every 16-bit instruction but `c.ebreak`, with every offset and immediate, hints, and 32-bit instructions between them, across a page boundary too |
+| `compressed` | every 16-bit instruction but `c.ebreak`, with every offset and immediate, hints, jumps and branches over 9 to 12 distances each way up to their reach, and 32-bit instructions between them, across a page boundary too |
 | `misaligned` | loads and stores of 2, 4 and 8 bytes at every address that is not a multiple of their size, across a page boundary too. `lr`, `sc` and the amo instructions must fail there; that is not compared |
 | `mixed-integer` | random mixtures of integer instructions over all registers |
 | `mixed-compressed` | random mixtures of 16-bit and 32-bit integer instructions |
