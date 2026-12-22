@@ -56,8 +56,11 @@ def open_issue(read):
 def last_result(read):
     """When the last check on main gave a result, or None when none is known."""
     rows = read(f'actions/artifacts?name={RESULT}&per_page=100')['artifacts']
+    # A fork's pull request can make a file of any name, and its branch can be called main too.
+    ours = {'head_branch': 'main', 'repository_id': int(pipeline.REPOSITORY_ID),
+            'head_repository_id': int(pipeline.REPOSITORY_ID)}
     times = [parse_time(r['created_at']) for r in rows
-             if r['name'] == RESULT and (r.get('workflow_run') or {}).get('head_branch') == 'main']
+             if r['name'] == RESULT and ours.items() <= (r.get('workflow_run') or {}).items()]
     return max(times, default=None)
 
 

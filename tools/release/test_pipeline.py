@@ -2,6 +2,7 @@
 # Ported from tools/release/test_pipeline.py of snowch-labs/runtime-linux (MIT), its pull request 16.
 """Tests for pipeline.py and hosting.py with a fake GitHub API, small fixtures and a local server."""
 import contextlib
+import datetime
 import gzip
 import hashlib
 import http.server
@@ -35,6 +36,15 @@ def env(**kw):
              GITHUB_EVENT_NAME='workflow_run', GITHUB_SHA=SHA)
     e.update(kw)
     return e
+
+
+AT = datetime.datetime(2027, 1, 6, 12, 0, tzinfo=datetime.timezone.utc)
+
+
+def takedown(*versions, status='completed', ended='2027-01-06T11:45:00Z', **change):
+    """A run of pages.yml by hand, as GitHub lists it."""
+    return {'event': 'workflow_dispatch', 'head_branch': 'main', 'status': status, 'conclusion': 'success',
+            'updated_at': ended, 'display_title': 'Take down ' + ' '.join(versions), **change}
 
 
 class Api:
@@ -248,6 +258,7 @@ class Hub:
         self.commit = self.head = commit
         self.releases, self.tags, self.proven, self.changes = {}, {}, set(), []
         self.passed, self.repository, self.fail = 'success', pipeline.REPO, {}
+        self.takedowns = []
 
     def api(self, path, method='GET', fields=None):
         if method != 'GET':
@@ -267,7 +278,8 @@ class Hub:
             how = self.fail.get('publish')
             if how != 'nothing':
                 self.releases[rid].update({k: v for k, v in fields.items() if k != 'make_latest'})
-                self.tags[self.releases[rid]['tag_name']] = self.commit
+                self.tags[self.releases[rid]['tag_name']] = self.fail.get('tag', self.commit)
+                self.releases[rid].update(self.fail.get('changed', {}))
             if how:
                 raise OSError('no answer')
             return self.releases[rid]
@@ -283,6 +295,8 @@ class Hub:
             return {'workflow_runs': [dict(head_sha=self.commit, head_branch='main', event='push', path=pipeline.CHECKS,
                                            status='completed', conclusion=self.passed,
                                            head_repository={'full_name': self.repository})]}
+        if path.startswith('actions/workflows/pages.yml/runs?event=workflow_dispatch&branch=main&'):
+            return {'workflow_runs': self.takedowns}
         if path.startswith('git/matching-refs/tags/'):
             return [{'ref': 'refs/tags/' + t} for t in self.tags]
         if path.startswith('git/ref/tags/'):
@@ -404,6 +418,26 @@ class Publish(Temp):
                 pipeline.publish(e, self.hub.api, self.build, self.root)
         self.assertEqual(self.hub.changes, [])
 
+    def test_nothing_changes_when_the_files_are_not_those_of_the_build_job(self):
+        self.built = {**self.built, 'linux.tar.xz': [self.built['linux.tar.xz'][0], '0' * 64]}
+        self.hub.changes.clear()
+        with self.assertRaisesRegex(ValueError, 'differ from what the build job made'):
+            self.job()
+        self.assertEqual(self.hub.changes, [])
+
+    def test_a_public_release_that_is_not_as_sent_is_not_confirmed(self):
+        for fail, what in (({'tag': 'c' * 40}, 'tag ' + fx.TAG), ({'changed': {'body': 'Other notes'}}, 'the published release'),
+                           ({'changed': {'prerelease': False}}, 'the published release'),
+                           ({'changed': {'target_commitish': 'c' * 40}}, 'the published release')):
+            self.hub.fail = fail
+            self.hub.changes.clear()
+            with self.assertRaisesRegex(pipeline.Unsure, 'did not show ' + what):
+                self.job()
+            self.assertEqual([c for c in self.hub.changes if c[0] == 'DELETE'], [], 'no definite answer removes nothing')
+            self.assertFalse((self.tmp/'summary').exists(), 'the run does not say that it published')
+            self.hub.releases.clear()
+            self.hub.tags.clear()
+
     def test_an_upload_that_breaks_off_leaves_a_draft_that_the_next_run_replaces(self):
         self.hub.fail = {'upload': 'linux.tar.xz'}
         self.stops(OSError)
@@ -505,13 +539,37 @@ class Publish(Temp):
         p = hosting.plan(self.hub.api, live=live, root=Root(self.tmp/'state', None, hosted=[fx.VERSION]).root)
         turns = iter(range(100))
 
-        def site(live=live, **change):
+        def site(live=live, event='workflow_run', attempt='1', **change):
             out = self.tmp/f'site{next(turns)}'
-            hosting.site(self.hub.api, out, {**p, **change}, lambda: live)
+
+            def last():
+                self.assertTrue((out/'runtime-riscv'/'index.html').is_file(), 'the last look comes after the build')
+                return live
+            hosting.site(env(GITHUB_SHA=fx.COMMIT, GITHUB_EVENT_NAME=event, GITHUB_RUN_ATTEMPT=attempt), self.hub.api, out,
+                         {**p, **change}, last)
             return out
         self.assertEqual((site()/'runtime-riscv'/fx.VERSION/'machine.gz').read_bytes(), fx.STATE)
         with self.assertRaisesRegex(ValueError, 'Taken down since'):
             site({'versions': {fx.VERSION: {'state': 'suspended', 'recorded': False}}})
+        # The live site can be old. The takedown's own run tells it, while it still waits too.
+        self.hub.takedowns = [takedown(fx.VERSION, status='queued')]
+        with self.assertRaisesRegex(ValueError, 'Taken down since'):
+            site()
+        self.hub.takedowns = []
+        # An older commit does not know what main recorded since: neither do old runs that somebody runs again.
+        self.hub.head = 'c' * 40
+        for again in ({}, {'attempt': '2'}, {'event': 'workflow_dispatch', 'attempt': '2'}):
+            with self.assertRaisesRegex(ValueError, 'main has moved on'):
+                site(**again)
+        site(event='workflow_dispatch')                 # main may move while a takedown runs
+        e, state = env(GITHUB_SHA=fx.COMMIT), Root(self.tmp/'state', None, hosted=[fx.VERSION]).root
+        with self.assertRaisesRegex(ValueError, 'main has moved on'):
+            hosting.planned(e, self.hub.api, (), lambda: live, state)
+        self.hub.head = fx.COMMIT
+        self.assertEqual(hosting.planned(e, self.hub.api, (), lambda: live, state)['served'], [fx.VERSION])
+        self.hub.takedowns = [takedown(fx.VERSION, status='in_progress')]
+        self.assertEqual(hosting.planned(e, self.hub.api, (), lambda: live, state)['served'], [])
+        self.hub.takedowns = []
         with mock.patch.object(common, 'SITE_LIMIT', 10), self.assertRaisesRegex(ValueError, 'exceeds'):
             site()
         self.hub.fail = {'download': {'linux.tar.xz': 404}}
@@ -588,6 +646,40 @@ class Decide(unittest.TestCase):
         hosting.still_right(p, {'versions': {self.V1: {'state': 'suspended', 'recorded': True}}})
         with self.assertRaisesRegex(ValueError, 'Taken down since this deploy was planned: v0.1.0-rc.2'):
             hosting.still_right(p, {'versions': {self.V2: {'state': 'suspended', 'recorded': False}}})
+
+        with self.assertRaisesRegex(ValueError, 'Taken down since this deploy was planned: v0.1.0-rc.1'):
+            hosting.still_right(p, {'versions': {self.V1: {'state': 'hosted'}}}, {self.V1, self.V3})
+
+    def test_what_the_runs_say_was_taken_down(self):
+        def found(*rows):
+            return hosting.takedowns(lambda path: {'workflow_runs': list(rows)}, AT)
+        self.assertEqual(found(), set())
+        self.assertEqual(found(takedown(self.V1, self.V2), takedown(self.V3, ended='2027-01-06T11:31:00Z')),
+                         {self.V1, self.V2, self.V3})
+        # The site's own status.json is right again after so long. A run that has not ended counts however old it is.
+        old = '2027-01-06T11:29:00Z'
+        self.assertEqual(found(takedown(self.V1, ended=old)), set())
+        for status in ('queued', 'waiting', 'in_progress'):
+            self.assertEqual(found(takedown(self.V1, ended=old, status=status)), {self.V1})
+        for conclusion in ('failure', 'cancelled'):
+            self.assertEqual(found(takedown(self.V1, conclusion=conclusion)), {self.V1})
+        self.assertEqual(found(takedown(self.V1, event='workflow_run'), takedown(self.V1, head_branch='other'),
+                               takedown('everything')), set())
+
+    def test_a_plan_keeps_down_what_an_old_status_still_shows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Root(tmp, None, hosted=[self.V1, self.V2]).root
+            api = Api(releases=[{'tag_name': 'runtime-riscv-' + v, 'draft': False,
+                                 'assets': [{'name': 'inventory.json', 'digest': 'sha256:' + '1' * 64}]}
+                                for v in (self.V1, self.V2)])
+            before = hosting.plan(api, root=root)['status']
+            p = hosting.plan(api, live=before, root=root, down={self.V1, 'v9.0.0'})
+            self.assertEqual((p['served'], p['removed'], p['changed']), ([self.V2], [self.V1], True))
+            self.assertEqual(p['status']['versions'][self.V1]['recorded'], False)
+            self.assertNotIn('v9.0.0', p['status']['versions'], 'a name that is not hosted')
+            # A second takedown does not bring back the first one's version.
+            p = hosting.plan(api, [self.V2], before, root, down={self.V1, self.V2})
+            self.assertEqual(p['served'], [])
 
     def test_recorded_reasons(self):
         versions = {self.V1: '1' * 64, self.V2: '2' * 64, self.V3: '3' * 64}
@@ -774,8 +866,9 @@ class Watch(unittest.TestCase):
         self.assertTrue(watch.gate('workflow_dispatch', None, now, now + hour))
 
     def test_the_last_result(self):
-        def row(at, branch='main', name='verdict'):
-            return {'name': name, 'created_at': at, 'workflow_run': {'head_branch': branch}}
+        def row(at, branch='main', name='verdict', source=1506723375):
+            return {'name': name, 'created_at': at, 'workflow_run': {
+                'head_branch': branch, 'repository_id': 1506723375, 'head_repository_id': source}}
         asked = []
 
         def read(rows):
@@ -783,7 +876,9 @@ class Watch(unittest.TestCase):
         self.assertIsNone(watch.last_result(read([])))
         self.assertEqual(watch.last_result(read([row('2027-01-06T10:40:00Z'), row('2026-12-30T10:40:00Z'),
                                                  row('2027-01-07T10:40:00Z', 'other'),
-                                                 row('2027-01-08T10:40:00Z', name='release-files')])),
+                                                 row('2027-01-08T10:40:00Z', name='release-files'),
+                                                 row('2027-01-09T10:40:00Z', source=5),     # main of a fork
+                                                 {**row('2027-01-10T10:40:00Z'), 'workflow_run': None}])),
                          watch.parse_time('2027-01-06T10:40:00Z'))
         self.assertEqual(asked[0], 'actions/artifacts?name=verdict&per_page=100')
 
