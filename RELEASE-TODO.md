@@ -18,7 +18,8 @@ that does it.
 - [ ] The notices page, static HTML
 - [ ] `frame.html` with its module, `sw.js`, `offline-manifest.json` (core set, notices first), `status.json` and the list of versions
 - [ ] The runtime is served from its own release. A course must not carry runtime files. State this in the README and in the shared contract.
-- [ ] A comment at the top of each module with the addresses of the notices and of the release, and the same addresses in a file inside the guest
+- [ ] A comment at the top of each module with the addresses of the notices and of the release
+- [x] The same addresses in a file inside the guest
 
 ## Records in the repository
 
@@ -45,9 +46,9 @@ that does it.
 ## The runtime
 
 - [ ] Compare compressed instructions, misaligned addresses and paging with QEMU. Paging needs QEMU's system mode.
-- [ ] Make `getrandom` quick: call it once in `runtime/tools/mksnap.mjs` before the machine is saved. This changes the snapshot, so do it with its next rebuild.
+- [x] Make `getrandom` quick
 - [ ] Move the trial lesson pages to the new engine. They still use an older copy, without the time-limit fix and `stop`.
-- [ ] Typed input. The time a program waits for the learner must not count towards its limit.
+- [x] Typed input. The time a program waits for the learner does not count towards its limit.
 - [ ] Try it on real phones, Safari, Firefox and with a screen reader
 
 ## Reviews
