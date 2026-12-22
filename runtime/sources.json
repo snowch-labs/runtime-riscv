@@ -14,7 +14,7 @@
         "tinyemu-MIT.txt"
       ],
       "verified": "no",
-      "confirmed": "The author publishes no checksum or signature. Pinned to the file bellard.org served over HTTPS on 2026-12-22."
+      "confirmed": "The author publishes no checksum or signature. Pinned to the file bellard.org served over HTTPS on 2026-12-22. The NixOS package set, kept by other people, pins the same address with the same SHA-256 (pkgs/by-name/ti/tinyemu/package.nix in NixOS/nixpkgs, read on 2026-12-22). That supports the file but is not the author's word."
     },
     {
       "name": "linux",
