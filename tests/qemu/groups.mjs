@@ -93,6 +93,8 @@ function branches() {
 
 // Atomic instructions, one hart. Only what the manual fixes: for example, an SC may
 // or may not succeed after a store to the same place, so that is not here.
+// An interrupt between lr and sc may also make the sc fail. The programs are short, so
+// that is very unlikely here. If one lone sc case ever differs once, look at that first.
 function atomics() {
   const list = [], at = place => `  la a0, middle${place}`;
   for (const w of ['w', 'd']) {
