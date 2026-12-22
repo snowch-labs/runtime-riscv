@@ -44,14 +44,15 @@
     {
       "name": "busybox",
       "version": "1.36.1",
-      "licence": "GPL-2.0-only",
+      "licence": "GPL-2.0-only; shell/ash.c: also a BSD-3-Clause notice",
       "file": "busybox-1.36.1.tar.bz2",
       "url": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2",
       "size": 2525473,
       "sha256": "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314",
       "part": "Small tools in the machine",
       "licences": [
-        "busybox-LICENSE.txt"
+        "busybox-LICENSE.txt",
+        "busybox-ash-BSD.txt"
       ],
       "signature": {
         "url": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2.sig",
@@ -66,7 +67,7 @@
     {
       "name": "binutils",
       "version": "2.42",
-      "licence": "GPL-3.0-or-later",
+      "licence": "GPL-3.0-or-later; libiberty: also LGPL-2.0-or-later, LGPL-2.1-or-later and BSD-3-Clause; zlib: Zlib",
       "file": "binutils-2.42.tar.xz",
       "url": "https://ftp.gnu.org/gnu/binutils/binutils-2.42.tar.xz",
       "size": 27567160,
@@ -75,6 +76,7 @@
       "licences": [
         "GPL-3.0.txt",
         "LGPL-2.1.txt",
+        "libiberty-BSD.txt",
         "zlib.txt"
       ],
       "signature": {

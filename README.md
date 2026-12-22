@@ -13,8 +13,8 @@ Nothing is released yet.
 | TinyEMU, with our patches | 2019-12-21 | MIT |
 | Boot loader, helper program, page code | this repository | MIT |
 | Linux | 6.18.70 | GPL-2.0-only with the system call note |
-| BusyBox | 1.36.1 | GPL-2.0-only |
-| GNU binutils: as, ld, objdump | 2.42 | GPL-3.0-or-later |
+| BusyBox | 1.36.1 | GPL-2.0-only; its shell also carries a BSD notice |
+| GNU binutils: as, ld, objdump | 2.42 | GPL-3.0-or-later; parts from libiberty also LGPL (2.0 or 2.1, or later) and BSD; zlib under its own licence |
 | musl | 1.2.4 | MIT |
 | GCC start-up code and helper routines | 13.3.0 | GPL-3.0-or-later with the Runtime Library Exception; parts LGPL-2.1-or-later with a linking exception |
 

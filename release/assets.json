@@ -86,6 +86,11 @@
       "sha256": "bbfc9843646d483c334664f651c208b9839626891d8f17604db2146962f43548"
     },
     {
+      "file": "busybox-ash-BSD.txt",
+      "size": 1701,
+      "sha256": "22bbd8dcb720a03ad8e4b337fe4ad1984aeb24e7d0cd0a0d4f1715720456c6cd"
+    },
+    {
       "file": "emscripten-copyright.txt",
       "size": 127604,
       "sha256": "4d21cb9df225b8b9d636db8578df632030cd3a37713b82d9d9c37d5c1f7a0fd8"
@@ -94,6 +99,11 @@
       "file": "emscripten-musl-COPYRIGHT.txt",
       "size": 6204,
       "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+    },
+    {
+      "file": "libiberty-BSD.txt",
+      "size": 1614,
+      "sha256": "32047455cc091ce9f477681f8ce58a0566dac4f7624bd1fff25b8b9534bb1ed5"
     },
     {
       "file": "linux-COPYING.txt",
