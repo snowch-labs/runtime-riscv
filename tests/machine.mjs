@@ -10,7 +10,7 @@ globalThis.require = createRequire(import.meta.url);
 globalThis.__dirname = fileURLToPath(out);
 export async function open() {
   const {default: factory} = await import(new URL('rvemu.mjs', out));
-  const engine = new Engine({factory, options: {wasmBinary: fs.readFileSync(new URL('rvemu.wasm', out))},
+  const engine = new Engine({factory, options: {}, wasm: async () => new Uint8Array(fs.readFileSync(new URL('rvemu.wasm', out))),
     info: JSON.parse(fs.readFileSync(new URL('machine.json', out))), packed: async () => new Uint8Array(fs.readFileSync(new URL('machine.gz', out)))});
   engine.times = await engine.start();
   return engine;

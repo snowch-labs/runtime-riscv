@@ -4,6 +4,7 @@
 #define DBG_STEP 1   /* return after one instruction */
 #define DBG_USER 2   /* stop on return to user mode in the watched address space */
 #define DBG_BP   4   /* stop at user-mode breakpoints */
+#define DBG_CALL 8   /* stop before a system call of the watched address space */
 #define DBG_NBP  64
 int dbg_mode, dbg_hit, dbg_nbp;
 uint64_t dbg_satp;       /* page-table root of the watched process, 0 = any */

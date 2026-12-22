@@ -5,7 +5,8 @@
 export const REG = ['zero','ra','sp','gp','tp','t0','t1','t2','s0','s1','a0','a1','a2','a3','a4','a5','a6','a7',
   's2','s3','s4','s5','s6','s7','s8','s9','s10','s11','t3','t4','t5','t6'];
 const SLICE = 2_000_000;           // instructions between looks at the clock
-const BREAK = 4;                   // the emulator's breakpoint mode (rv_dbg.h)
+const BREAK = 4, CALLS = 8;        // the emulator's ways to stop a program (rv_dbg.h)
+const TURN = 30;                   // milliseconds of work before the page's messages get a turn
 export const OUTPUT_LIMIT = 65536;
 
 const pause = () => new Promise(done => {
@@ -14,16 +15,20 @@ const pause = () => new Promise(done => {
   port2.postMessage(0);
 });
 
+// The page asked to stop. Everything that waits for the machine throws this.
+export class Stopped extends Error { constructor() { super('Stopped.'); } }
+const token = () => Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16).padStart(8, '0')).join('');
+
 export class VM {
   static async create(factory, options = {}) {
     const vm = new VM();
     vm.fresh();
-    vm.log = '';
+    vm.log = ''; vm.halt = false; vm.turn = performance.now();
     vm.M = await factory({onconsole: bytes => vm.console(bytes), print: s => { vm.log += s + '\n'; }, printErr: s => { vm.log += s + '\n'; }, ...options});
     return vm;
   }
 
-  fresh() { this.buffer = ''; this.frames = []; this.inRun = false; this.live = false; this.out = ''; this.cut = false; }
+  fresh() { this.buffer = ''; this.frames = []; this.inRun = false; this.live = false; this.out = ''; this.cut = false; this.mark = '\x01E'; }
 
   put(bytes) {
     const at = this.M._malloc(bytes.length || 1);
@@ -41,6 +46,7 @@ export class VM {
   }
 
   // Console bytes: frames from the helper (\x01 letter value \n), and program output between B and E.
+  // While a program runs, only an E with this run's token counts. Anything else is its output.
   console(bytes) {
     let text = '';
     for (const byte of bytes) text += String.fromCharCode(byte);
@@ -54,16 +60,40 @@ export class VM {
       } else this.log = (this.log + plain).slice(-20000);
       if (at < 0) { this.buffer = ''; return; }
       this.buffer = this.buffer.slice(at);
+      if (this.inRun) {
+        if (this.buffer.length < this.mark.length && this.mark.startsWith(this.buffer)) return;
+        if (!this.buffer.startsWith(this.mark)) { if (this.out.length < OUTPUT_LIMIT) this.out += '\x01'; else this.cut = true; this.buffer = this.buffer.slice(1); continue; }
+        const end = this.buffer.indexOf('\n');
+        if (end < 0) return;
+        this.frames.push({kind: 'E', value: this.buffer.slice(this.mark.length, end)});
+        this.inRun = false;
+        this.buffer = this.buffer.slice(end + 1);
+        continue;
+      }
       if (this.buffer.length < 2) return;
       const kind = this.buffer[1];
       if (kind === 'B') { this.inRun = true; this.out = ''; this.cut = false; this.buffer = this.buffer.slice(2); continue; }
-      if (!'EGRW'.includes(kind)) { this.out += '\x01'; this.buffer = this.buffer.slice(1); continue; }
+      if (!'GRW'.includes(kind)) { this.buffer = this.buffer.slice(1); continue; }
       const end = this.buffer.indexOf('\n');
       if (end < 0) return;
       this.frames.push({kind, value: this.buffer.slice(2, end)});
-      if (kind === 'E') this.inRun = false;
       this.buffer = this.buffer.slice(end + 1);
     }
+  }
+  // Send a command for the helper, with a new token.
+  command(letter, text) {
+    const word = token();
+    this.mark = `\x01E${word} `;
+    this.send(`${letter} ${word} ${text}\n`);
+  }
+
+  // Let the page's messages in now and then, and give up if one of them was "stop".
+  // Every loop that can last must call this: a program can come back to us so often
+  // that until() never has to wait.
+  async breathe() {
+    const now = performance.now();
+    if (now - this.turn > TURN) { await pause(); this.turn = performance.now(); }
+    if (this.halt) throw new Stopped();
   }
 
   // Program output as text. The console carries bytes; learners' text is UTF-8.
@@ -79,19 +109,18 @@ export class VM {
     this.M._free(at);
   }
 
-  // Run until a frame of a wanted kind, a debugger stop, or the time limit.
+  // Run until a frame of a wanted kind, a debugger stop, or the time limit. The limit
+  // is for this wait only: a caller that waits many times must keep its own time.
   async until(kinds, limit = 20000) {
     const start = performance.now();
-    let last = start;
     for (;;) {
       const at = this.frames.findIndex(frame => kinds.includes(frame.kind));
       if (at >= 0) return this.frames.splice(0, at + 1).pop();
       const state = this.M._rv_tick(SLICE, 1);
       if (state === 2) return {kind: 'stop'};
       if (state === 1 && !this.frames.length) return {kind: 'idle'};
-      const now = performance.now();
-      if (now - start > limit) return {kind: 'timeout'};
-      if (now - last > 30) { last = now; await pause(); }
+      if (performance.now() - start > limit) return {kind: 'timeout'};
+      await this.breathe();
     }
   }
 
@@ -104,7 +133,7 @@ export class VM {
   }
 
   async run(command, {shell = false, limit} = {}) {
-    this.send(`${shell ? 'S' : 'X'} ${command}\n`);
+    this.command(shell ? 'S' : 'X', command);
     const reply = await this.until('E', limit);
     if (reply.kind !== 'E') throw Error(`${command.split(' ')[0]} did not finish (${reply.kind}).`);
     this.finished(reply);
@@ -114,7 +143,7 @@ export class VM {
   // Load a program and stop at its first instruction.
   async debug(path) {
     this.M._rv_watch(0); this.M._rv_dbg(0, 0);
-    this.send(`D ${path}\n`);
+    this.command('D', path);
     const reply = await this.until('G');
     if (reply.kind !== 'G') throw Error('The program did not load.');
     this.entry = parseInt(reply.value, 16);
@@ -133,7 +162,7 @@ export class VM {
   breakpoints(list) {
     const at = this.M._rv_bps() >> 3;
     list.forEach((address, i) => { this.M.HEAPU64[at + i] = BigInt(address); });
-    this.M._rv_dbg(list.length ? BREAK : 0, list.length);
+    this.M._rv_dbg(BREAK, list.length);
   }
 
   finished(reply) {
@@ -157,10 +186,10 @@ export class VM {
     return reply.kind === 'stop' ? 'stopped' : this.finished(reply);
   }
 
-  // Run on to a breakpoint, the end or the time limit.
-  async resume(limit, stops = []) {
+  // Run on to the program's next system call (when asked for), its end or the time limit.
+  async resume(limit, {calls = false} = {}) {
     if (!this.live) return 'ended';
-    this.breakpoints(stops);
+    this.M._rv_dbg(calls ? CALLS : 0, 0);
     const reply = await this.until('E', limit);
     this.M._rv_dbg(0, 0);
     return reply.kind === 'stop' ? 'stopped' : this.finished(reply);

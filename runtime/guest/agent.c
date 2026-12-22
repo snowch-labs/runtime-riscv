@@ -3,14 +3,17 @@
    commands on the console, and it answers with framed output.
 
    W <path> <length>\n<bytes>   write a file
-   X <command...>\n             run a tool and send its output
-   S <command...>\n             the same, through the shell
-   D <path>\n                   run the learner's program: announce its entry
+   X <token> <command...>\n     run a tool and send its output
+   S <token> <command...>\n     the same, through the shell
+   D <token> <path>\n           run the learner's program: announce its entry
                                 point, wait for one byte, then start it
    Answers: \x01R\n ready; \x01W\n written; \x01G<entry, hex>\n; and for a
-   command \x01B, its output, then \x01E<status>\n, or \x01Es<signal>\n when a
-   signal ended it. */
+   command \x01B, its output, then \x01E<token> <status>\n, or
+   \x01E<token> s<signal>\n when a signal ended it. The page makes up a new token
+   for each command. A program does not know it, so it cannot fake its own end. */
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,9 +58,9 @@ static void write_text(const char *path, const char *text)
     close(f);
 }
 
-static void run(char **args, int learner)
+static void run(const char *token, char **args, int learner)
 {
-    char b[64];
+    char b[128];
     int status = 0;
     pid_t pid;
     if (learner) {
@@ -73,14 +76,21 @@ static void run(char **args, int learner)
         int f = open("/dev/null", O_RDONLY);
         dup2(f, 0);
         if (f > 2) close(f);
+        /* a session of its own has no terminal, so it cannot read the page's commands */
+        setsid();
         if (learner && (setgid(LEARNER) || setuid(LEARNER))) _exit(126);
         execvp(args[0], args);
         _exit(127);
     }
     waitpid(pid, &status, 0);
+    /* End whatever it left behind, so nothing reaches the next program. */
+    if (getpid() == 1) {
+        kill(-1, SIGKILL);
+        while (waitpid(-1, 0, 0) > 0 || errno == EINTR) ;
+    }
     tcdrain(1);
-    if (WIFSIGNALED(status)) put(b, sprintf(b, "\x01" "Es%d\n", WTERMSIG(status)));
-    else put(b, sprintf(b, "\x01" "E%d\n", WEXITSTATUS(status)));
+    if (WIFSIGNALED(status)) put(b, sprintf(b, "\x01" "E%.32s s%d\n", token, WTERMSIG(status)));
+    else put(b, sprintf(b, "\x01" "E%.32s %d\n", token, WEXITSTATUS(status)));
 }
 
 static void write_file(void)
@@ -128,17 +138,21 @@ int main(void)
     put("\x01R\n", 3);
     for (;;) {
         int n = 0, c, k = 0;
-        char *t;
+        char *t, *token, *rest;
         while ((c = get()) != '\n') if (n < (int)sizeof line - 1) line[n++] = c;
         line[n] = 0;
-        if (line[0] == 'W') write_file();
-        else if (line[0] == 'S') {
-            args[0] = "sh"; args[1] = "-c"; args[2] = line + 2; args[3] = 0;
-            run(args, 0);
+        if (line[0] == 'W') { write_file(); continue; }
+        token = line + 2;
+        rest = n > 2 ? strchr(token, ' ') : 0;
+        if (!rest || rest - token > 32) continue;
+        *rest++ = 0;
+        if (line[0] == 'S') {
+            args[0] = "sh"; args[1] = "-c"; args[2] = rest; args[3] = 0;
+            run(token, args, 0);
         } else if (line[0] == 'X' || line[0] == 'D') {
-            for (t = strtok(line + 2, " "); t && k < 63; t = strtok(0, " ")) args[k++] = t;
+            for (t = strtok(rest, " "); t && k < 63; t = strtok(0, " ")) args[k++] = t;
             args[k] = 0;
-            if (k) run(args, line[0] == 'D');
+            if (k) run(token, args, line[0] == 'D');
         }
     }
 }

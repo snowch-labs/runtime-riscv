@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Runs the machine away from the page, so the page stays quick. One request at a time.
+// Runs the machine away from the page, so the page stays quick. One request at a
+// time, except "stop", which does not wait for the others.
 import {Engine} from './engine.mjs';
 
 // The requests a page may make. INTERFACE.md describes them.
-export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'restore', 'exec'];
+export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'stop', 'restore', 'exec'];
 const base = new URL('.', import.meta.url);
 let engine, starting;
 
@@ -31,11 +32,12 @@ export async function handle(name, data, progress = () => {}) {
       const [{default: factory}, info] = await Promise.all([
         import(new URL('rvemu.mjs', base)), get('machine.json').then(bytes => JSON.parse(new TextDecoder().decode(bytes)))]);
       engine = new Engine({factory, options: {locateFile: file => new URL(file, base).href}, info,
-        packed: () => get('machine.gz', size => progress(size / info.download))});
+        wasm: () => get('rvemu.wasm'), packed: () => get('machine.gz', size => progress(size / info.download))});
       return engine.start();
     })();
     try { return await starting; } catch (error) { starting = undefined; throw error; }
   }
+  if (name === 'stop') return engine?.stop() ?? {stopped: false};
   await handle('start', null, progress);
   return engine[name](data ?? {});
 }
@@ -43,6 +45,7 @@ export async function handle(name, data, progress = () => {}) {
 if (typeof WorkerGlobalScope !== 'undefined') {
   let chain = Promise.resolve();
   onmessage = ({data: {id, name, data}}) => {
+    if (name === 'stop') { handle(name).then(reply => postMessage({id, reply})); return; }
     chain = chain.then(async () => {
       try { postMessage({id, reply: await handle(name, data, part => postMessage({id, part}))}); }
       catch (error) { postMessage({id, error: String(error?.message ?? error)}); }

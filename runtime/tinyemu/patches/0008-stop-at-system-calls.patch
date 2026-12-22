@@ -1,0 +1,25 @@
+Let the page stop a program before each system call
+
+With DBG_CALL set, the watched program stops at its next ECALL, before Linux sees
+it. The page reads the registers there when a program asks to exit. Before this,
+the page set a breakpoint on each ECALL, and there was room for only 64.
+
+Licence: MIT, like the files it changes.
+---
+--- a/riscv_cpu_template.h
++++ b/riscv_cpu_template.h
+@@ -1293,6 +1293,14 @@
+                 case 0x000: /* ecall */
+                     if (insn & 0x000fff80)
+                         goto illegal_insn;
++#ifdef CONFIG_DBG
++                    /* stop before the watched program's system call */
++                    if (unlikely(dbg_mode & DBG_CALL) && dbg_ours(s)) {
++                        s->pc = GET_PC();
++                        dbg_hit = 1;
++                        goto the_end;
++                    }
++#endif
+                     s->pending_exception = CAUSE_USER_ECALL + s->priv;
+                     goto exception;
+                 case 0x001: /* ebreak */

@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {Engine} from '../runtime/js/engine.mjs';
 import {open} from './machine.mjs';
 import {REQUESTS} from '../runtime/js/worker.mjs';
 import {GROUPS, NOT_COMPARED} from './qemu/groups.mjs';
@@ -20,6 +21,10 @@ test('INTERFACE.md lists every request, and the engine has each one', () => {
 });
 test('only vm.mjs touches the emulator', () => {
   for (const name of ['engine.mjs', 'worker.mjs']) assert.doesNotMatch(read('runtime/js/' + name), /_rv_|HEAP|\.M\b/, name);
+});
+test('INTERFACE.md lists what the engine needs from vm.mjs', () => {
+  const used = [...new Set([...read('runtime/js/engine.mjs').matchAll(/\bvm\.(?!mjs)(\w+)/g)].map(found => found[1]))].sort();
+  assert.deepEqual(table(doc, '## Another emulator').sort(), used);
 });
 test('a state has only the documented fields', async () => {
   const fields = table(doc, '## A state');
@@ -67,6 +72,95 @@ test('stops a program that does not end, and works afterwards', async () => {
   assert.deepEqual((await machine.run({limit: 500})).end, {timeout: true});
   await build(wrap('li t0, 8'));
   assert.equal((await machine.run({limit: 2000})).regs[5], 8n);
+});
+
+// Endless programs. Each must end within the limit plus TOLERANCE, which covers loading the
+// program before the limit starts, and getting the machine ready again after it. A loop with
+// a system call comes back to the page's side each time, so it needs its own check.
+const LIMIT = 1000, TOLERANCE = 1500;
+const PRINT = ['li a0, 1', 'la a1, text', 'li a2, 6', 'li a7, 64', 'ecall'], PID = ['li a7, 172', 'ecall'], TEXT = '.data\ntext: .ascii "hello\\n"\n';
+const ENDLESS = {
+  'nothing in it': ['1: j 1b'], print: ['1:', ...PRINT, 'j 1b'], getpid: ['1:', ...PID, 'j 1b'],
+  'print and getpid': ['1:', ...PRINT, ...PID, ...PID, 'j 1b'],
+  'a counter that goes the wrong way': ['li s0, 1', '1:', ...PRINT, 'addi s0, s0, 1', 'bgtz s0, 1b'],
+  sleep: ['1: la a0, time', 'li a1, 0', 'li a7, 101', 'ecall', 'j 1b', '.data', '.balign 8', 'time: .dword 1, 0', '.text'],
+};
+for (const [name, lines] of Object.entries(ENDLESS)) test(`run keeps its limit in an endless loop: ${name}`, async () => {
+  await build(wrap(...lines) + TEXT);
+  // Without its own limit the run would last for ever. End it, so that this test fails and does not hang.
+  const rescue = setTimeout(() => machine.stop(), LIMIT + TOLERANCE);
+  const begin = performance.now(), done = await machine.run({limit: LIMIT}), took = performance.now() - begin;
+  clearTimeout(rescue);
+  assert.deepEqual([done.end, done.exited, done.live], [{timeout: true}, false, false]);
+  assert.ok(took >= LIMIT && took < LIMIT + TOLERANCE, `took ${Math.round(took)} ms`);
+  await build(wrap('li t0, 8'));
+  assert.equal((await machine.run({limit: 2000})).regs[5], 8n);
+});
+for (const name of ['nothing in it', 'print', 'getpid', 'sleep']) test(`stop ends a run: ${name}`, async () => {
+  await build(wrap(...ENDLESS[name]) + TEXT);
+  let pressed, answer;
+  const run = machine.run({limit: 5000});
+  setTimeout(() => { pressed = performance.now(); answer = machine.stop(); }, 400);
+  const done = await run, took = performance.now() - pressed;
+  assert.deepEqual([answer, done.end, done.exited, done.live], [{stopped: true}, {stopped: true}, false, false]);
+  assert.ok(took < TOLERANCE, `took ${Math.round(took)} ms after stop`);
+  if (name === 'print') assert.match(done.out, /^hello\nhello\n/);
+  // The program is still built, and a new one works.
+  assert.equal((await machine.step({restart: true})).live, true);
+  await build(wrap('li t0, 8'));
+  assert.equal((await machine.run({limit: 2000})).regs[5], 8n);
+});
+test('stop ends each other request, and says so when there is none', async () => {
+  assert.deepEqual(machine.stop(), {stopped: false});
+  const soon = async (request, ms) => { setTimeout(() => machine.stop(), ms); return request; };
+  await build(wrap('1: j 1b'));
+  const trials = await soon(machine.trials({trials: [{}, {}], limit: 20000, maxSteps: 1e9}), 300);
+  assert.deepEqual([trials.length, trials[0].end], [1, {stopped: true}]);
+  // getrandom never comes back, as INTERFACE.md says.
+  await build(wrap('la a0, room', 'li a1, 8', 'li a2, 0', 'li a7, 278', 'ecall') + '.bss\nroom: .dword 0\n');
+  let step = await machine.step({restart: true});
+  while (step.regs[17] !== 278n) step = await machine.step({});
+  step = await soon(machine.step({}), 300);
+  assert.deepEqual([step.live, step.end], [false, {stopped: true}]);
+  const stopped = await soon(machine.build({source: wrap(...Array(3000).fill('addi t0, t0, 1'))}), 5);
+  assert.deepEqual([stopped.ok, stopped.stage], [false, 'stopped']);
+  assert.deepEqual(machine.stop(), {stopped: false});
+});
+test('time jumps over a sleep, and rdtime works but rdcycle does not', async () => {
+  await build(wrap('rdtime s0', 'la a0, time', 'li a1, 0', 'li a7, 101', 'ecall', 'rdtime s1', 'sub s1, s1, s0') + '.data\n.balign 8\ntime: .dword 10, 0\n');
+  const slept = await machine.run({limit: 3000});
+  assert.equal(slept.end.status, 0);
+  assert.ok(slept.regs[9] >= 100_000_000n && slept.regs[9] < 110_000_000n, String(slept.regs[9]));   // 10 MHz
+  for (const name of ['rdcycle', 'rdinstret']) { await build(wrap(name + ' s0')); assert.deepEqual((await machine.run({limit: 2000})).end, {signal: 4}, name); }
+});
+test('finds the exit after many system calls', async () => {
+  await build(wrap(...Array(200).fill(PID).flat(), 'li s1, 5'));
+  const done = await machine.run({limit: 5000});
+  assert.deepEqual([done.end, done.exited, done.regs[9]], [{status: 0}, true, 5n]);
+});
+test('asks for a build when there is no program', async () => {
+  await machine.build({source: 'adi\n'});
+  for (const request of [() => machine.run(), () => machine.step(), () => machine.trials({trials: [{}]})]) await assert.rejects(request, /Build a program first/);
+});
+test('a program cannot imitate the helper', async () => {
+  const say = text => ['.globl _start', '_start:', 'li a0, 1', 'la a1, text', 'la a2, end', 'sub a2, a2, a1', 'li a7, 64', 'ecall', 'li a0, 4', 'li a7, 93', 'ecall', '.data', `text: .ascii "${text}"`, 'end:', ''].join('\n');
+  await build(say('a\\001E0\\nb\\001Es11\\nc\\001W\\n\\001Bd\\001G0\\n\\001'));
+  const done = await machine.run({limit: 2000});
+  assert.deepEqual([done.out, done.end], ['a\x01E0\nb\x01Es11\nc\x01W\n\x01Bd\x01G0\n\x01', {status: 4}]);
+  await build(wrap('li t0, 8'));
+});
+test('ends what a program leaves behind', async () => {
+  // The parent exits. The child would print for ever.
+  await build(wrap('li a7, 220', 'li a0, 17', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a4, 0', 'ecall', 'bnez a0, 2f', '1:', ...PRINT, 'j 1b', '2:') + TEXT);
+  assert.deepEqual((await machine.run({limit: 5000})).end, {status: 0});
+  await build(wrap('li a7, 101', 'la a0, time', 'li a1, 0', 'ecall') + '.data\n.balign 8\ntime: .dword 2, 0\n');
+  const next = await machine.run({limit: 5000});
+  assert.deepEqual([next.out, next.end], ['', {status: 0}]);
+});
+test('refuses files of different versions', async () => {
+  const {files} = machine;
+  await assert.rejects(new Engine({...files, info: {...files.info, emulator: '0'.repeat(64)}}).start(), /different versions/);
+  await assert.rejects(new Engine({...files, packed: async () => (await files.packed()).fill(0, 100, 200)}).start(), /different versions/);
 });
 test('trials change what they say', async () => {
   await build(wrap('addi t0, x0, 3', 'addi t1, t0, 1'));
