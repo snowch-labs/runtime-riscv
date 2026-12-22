@@ -27,7 +27,20 @@ Our patches are applied to TinyEMU only.
 
 \`gcc-objects.txt\` lists the few GCC objects inside each program. Ubuntu's \`gcc-13\` and \`gcc-13-cross\` packages
 built the compiler from the GCC archive above; their packaging and patches are the four \`gcc-13\` files. None of those
-patches changes the source of the objects in the list. Ubuntu's \`.dsc\` file names a wrapper archive,
-\`gcc-13_13.3.0.orig.tar.gz\`. It holds this same GCC archive and newlib, which is not used here.
+patches changes the source of the objects in the list.
+
+Ubuntu's \`.dsc\` file names a wrapper archive, \`gcc-13_13.3.0.orig.tar.gz\`, which is not here. It holds this same GCC
+archive, and newlib, which the RISC-V compiler does not use. So \`dpkg-source\` alone cannot unpack these files. To get
+the source as Ubuntu built it, on Ubuntu 24.04 with \`quilt\`, \`autoconf\`, \`lsb-release\` and \`dpkg-dev\`:
+
+\`\`\`sh
+mkdir gcc-13-13.3.0 && cd gcc-13-13.3.0
+cp ../gcc-13.3.0.tar.xz .
+tar xf ../gcc-13_13.3.0-6ubuntu2~24.04.2.debian.tar.xz
+make -f debian/rules unpack    # GCC's source, into src/
+make -f debian/rules patch     # Ubuntu's patches
+\`\`\`
+
+The objects come from \`src/libgcc/\`. \`gcc-13-cross\` holds only the packaging that builds this source for RISC-V.
 `);
 console.log(`${rows.length} files, ${total} bytes`);
