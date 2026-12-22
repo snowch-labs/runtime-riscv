@@ -14,7 +14,8 @@
    K\n                          end it and everything it started
    Answers: \x01R\n ready; \x01W\n written; \x01G<entry, hex>\n; and for a
    command \x01B, its output, then \x01E<token> <status>\n, or
-   \x01E<token> s<signal>\n when a signal ended it. The page makes up a new token
+   \x01E<token> s<signal>\n when a signal ended it. " m" at the end of either says
+   that Linux ran out of memory and ended something. The page makes up a new token
    for each command. A program does not know it, so it cannot fake its own end. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -26,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/klog.h>
 #include <linux/random.h>
 #include <sys/mount.h>
 #include <sys/personality.h>
@@ -40,6 +42,15 @@ static char line[4096], input[4096];
 static int next, filled;
 static struct termios raw;
 static sigset_t child_ended;
+
+/* Whether Linux ran out of memory since the last call. It says so only in its log. */
+static int memory_ran_out(void)
+{
+    static char log[16384];
+    int n = klogctl(4, log, sizeof log - 1);      /* read, and clear for the next call */
+    log[n > 0 ? n : 0] = 0;
+    return strstr(log, "Out of memory: Killed process") != 0;
+}
 
 static int get(void)
 {
@@ -115,6 +126,7 @@ static void run(const char *given, char **args, int learner)
     char b[128], token[33];      /* what comes while the program runs overwrites the line */
     int in[2] = {-1, -1};
     int status;
+    const char *memory;
     pid_t pid;
     snprintf(token, sizeof token, "%.32s", given);
     if (learner) {
@@ -125,6 +137,8 @@ static void run(const char *given, char **args, int learner)
         get();
     }
     if (learner && pipe2(in, O_CLOEXEC)) in[0] = in[1] = -1;
+    /* A program that never reads can fill the pipe. Then input is lost, but K still works. */
+    if (in[1] >= 0) fcntl(in[1], F_SETFL, O_NONBLOCK);
     put("\x01" "B", 2);
     pid = vfork();
     if (!pid) {
@@ -151,8 +165,9 @@ static void run(const char *given, char **args, int learner)
     tcflow(1, TCOON);
     tcdrain(1);
     tcsetattr(1, TCSANOW, &raw);
-    if (WIFSIGNALED(status)) put(b, sprintf(b, "\x01" "E%.32s s%d\n", token, WTERMSIG(status)));
-    else put(b, sprintf(b, "\x01" "E%.32s %d\n", token, WEXITSTATUS(status)));
+    memory = memory_ran_out() ? " m" : "";
+    if (WIFSIGNALED(status)) put(b, sprintf(b, "\x01" "E%.32s s%d%s\n", token, WTERMSIG(status), memory));
+    else put(b, sprintf(b, "\x01" "E%.32s %d%s\n", token, WEXITSTATUS(status), memory));
 }
 
 static void write_file(void)
@@ -203,6 +218,8 @@ int main(void)
     setenv("PATH", "/usr/bin:/bin:/sbin", 1);
     setenv("HOME", "/root", 1);
     write_text("/proc/sys/debug/exception-trace", "0");
+    /* Linux's own messages would look like the program's output. Only a panic still shows. */
+    klogctl(8, 0, 1);
     personality(ADDR_NO_RANDOMIZE);
     seed();
     sigemptyset(&child_ended);

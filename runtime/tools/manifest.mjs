@@ -38,7 +38,12 @@ Change what you like and run \`runtime/build.sh\` again. It compiles and links e
 Linux, BusyBox, musl, and binutils with its library parts. To change an archive's code, unpack the archive, change it,
 pack it again under the same name in \`downloads\`, and put its new size and SHA-256 in \`runtime/sources.json\`. The page
 checks \`machine.gz\` and \`rvemu.wasm\` only against \`machine.json\`, which the build writes. So the new files work in
-place of the old ones, in your own copy of the page.
+place of the old ones, in your own copy of the page. Three things to know when you try such a copy:
+
+- \`preview.py\` in the offline archive refuses changed files. Serve the folder with another web server on 127.0.0.1.
+- If the browser kept or saved an earlier copy at the same address, remove that first: clear the data of that site.
+- Saving for offline use reports the changed files as failed, until \`offline-manifest.json\` has their new sizes and
+  SHA-256. The machine starts and runs without that.
 
 ## The source files
 

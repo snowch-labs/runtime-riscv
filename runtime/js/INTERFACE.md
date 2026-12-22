@@ -21,7 +21,7 @@ This is between the frame and `worker.mjs`. A course uses "The frame" below.
 The frame starts `worker.mjs` as a module worker. When its modules are there it sends
 `{event: 'ready'}`. A request is `{id, name, data}`. The worker answers `{id, reply}` or
 `{id, error}`, where `error` is a text. A `code` beside it is `network`, with the `path`
-of the file that did not come, or `crash`: the machine itself broke, and only a new
+of the file that did not come and `wrong: true` when something else came in its place, or `crash`: the machine itself broke, and only a new
 worker helps. While the machine loads the worker also sends `{id, part}`, from 0 to 1,
 and `{event: 'network', state, path}` when a file is late. The first request starts the
 machine if `start` was not sent.
@@ -34,7 +34,7 @@ when it ends a request (below).
 | Name | Data | Reply |
 |---|---|---|
 | `start` | none | `load`, `restore`: times in milliseconds |
-| `build` | `source` | `ok`, `out`, `messages`, `code`; when it fails, `stage` in place of `code`: `assemble`, `link`, `size` or `stopped` |
+| `build` | `source` | `ok`, `out`, `messages`, `code`; when it fails, `stage` in place of `code`: `assemble`, `link`, `size`, `memory` or `stopped` |
 | `run` | `limit` in milliseconds, 5000 if not given | a state |
 | `step` | `restart`: true to begin again | a state, after one instruction |
 | `trials` | `trials`; `limit` in milliseconds, 3000 if not given; `maxSteps`, 300,000 if not given | a list of `regs`, `out`, `end`, `changed`, `steps`, `entry`, one for each trial |
@@ -89,6 +89,7 @@ time. Starting anything else ends it. An answer has these fields:
 | `ms` | how long it has run. Time it waited for a line is not in it |
 | `out` | what it printed since the last answer |
 | `regs`, `exited`, `crash` | when it is over: as in a state |
+| `memory` | true when Linux ran out of memory. See "Too much memory" |
 
 | `state` | The program |
 |---|---|
@@ -109,6 +110,8 @@ time. Starting anything else ends it. An answer has these fields:
 - `wait` means that the program itself is in a `read` or `readv` of input 0 that has
   nothing to give. A child process that reads is not noticed: the program then runs
   into its limit.
+- While a child process or a thread is busy, the state is `run` and the time counts, even
+  if the program itself waits. A child that sleeps then sleeps on until the next line.
 - `run` and `trials` never wait: the input has ended before they begin. A trial can
   have `lines` of its own.
 - A `step` that reads waits too. Its state has `waiting: true`, with the registers from
@@ -116,7 +119,9 @@ time. Starting anything else ends it. An answer has these fields:
 
 `interrupt` sends Ctrl+C (`SIGINT`) to the program that `open` started. Most programs
 end, with status 130. One that handles the signal goes on, and `close` ends it. Any
-other request that is running just ends, as with `stop`.
+other request that is running just ends, as with `stop`. The answer always comes: the
+turn that runs ends at once, and the program then has `turnMs` to react. A step that
+waits has 5 seconds. A step that Ctrl+C ended has no `crash`.
 
 `check` runs the program once for each set and types each line when the program waits
 for it. Its answers have all the output in `out`, and in `turns` the output before each
@@ -133,7 +138,7 @@ That version is not released, so a detail can still change. The differences:
 |---|---|---|
 | `run` | runs a shell script | runs the built program |
 | `open`, `check` | need `directory` and `program` | use the program from `build` |
-| Extra in an answer | nothing | `regs`, `exited` and `crash` when the program is over |
+| Extra in an answer | nothing | `regs`, `exited`, `crash` and `memory` when the program is over |
 | `output` | after 48 KB | after 64 KB |
 | `err` in `check` | error messages | always empty: they are in `out` |
 | Between two requests | a program that runs goes on, and its time counts | the program stands still |
@@ -159,7 +164,7 @@ for the learner. Course and frame must have the same origin.
 | `hello` | `runtime`, `version`, `saved`, `kept`, `keep`, `sets` and `features` |
 | `start` | Starts the machine. Sends `{id, progress: [n, 100]}`. Gives `saved`, `kept`, `status`, `checked` and `times` |
 | `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
-| `stop` | Ends the machine. The program is gone, and saved files stay. A request that ran fails with `Stopped`. To end only what runs, use `interrupt` |
+| `stop` | Ends the machine, or a start that is not done. The program is gone, and saved files stay. A request that ran, `start` too, fails with `Stopped`. To end only what runs, use `interrupt` |
 | `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
 | `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
 
@@ -171,14 +176,14 @@ It checks each kept or saved file first.
 
 | Code | Meaning |
 |---|---|
-| `network` | a file did not come, after several tries. Try again |
+| `network` | a file did not come, after several tries, or twice something else came in its place, such as the sign-in page of a Wi-Fi network. Try again |
 | `offline-missing` | the same, and the device says it is offline |
 | `damaged` | a saved file has other bytes. Save again to repair it |
 | `withdrawn` | this version may not be used any more |
 | `crash` | the machine broke. `start` makes a new one |
 | `not-started` | no `start` yet, or the machine has ended |
 | `bad-request`, `bad-version`, `unknown` | the page asked for something that is not there |
-| `needs-user-action`, `not-hosted`, `quota` | why nothing was saved |
+| `needs-user-action`, `not-hosted`, `quota`, `removed` | why nothing was saved, or not everything. The last two are in the result of `save`: the device is full, or the copy was removed meanwhile |
 | `failed` | the text says why. A request that the engine refused has this code |
 
 **None of these is a build error.** A program that does not assemble gives `ok: true`, with
@@ -203,12 +208,22 @@ only then any other file.
 | `regs` | 32 numbers, `x0` to `x31`, as unsigned 64-bit BigInt. When the program is over: their values when it asked to exit, or `null` if it never did |
 | `changed` | the numbers of the registers that the step changed (`step` only) |
 | `out`, `cut` | what the program printed; whether it was too long to keep |
-| `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}` |
+| `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}`. With `memory: true` beside the first two when Linux ran out of memory |
 | `exited` | it asked to exit, and did not crash |
 | `crash` | after a crash: `line`, `past` (it ran past its last instruction) and `address` |
 
 Every register but `sp` is 0 when a program starts. Linux leaves old values
 there; the runtime clears them.
+
+## Too much memory
+
+The machine has 32 MB, and a program can use about half of it. When there is no more, Linux
+ends the program with signal 9, or a process that it started. The reply then has
+`memory: true`, and no `crash`. The page says it, for example: "Your program used more
+memory than this machine has, so Linux ended it." Linux's own message is not in the output.
+
+A program that is too large to start gives an error. When the assembler or the linker runs
+out of memory, `build` has the stage `memory`.
 
 ## Trials
 
@@ -279,7 +294,7 @@ members of a `VM`. A test checks the list.
 | `follow` | Go on with what `resume`, `step` or `stepNow` could not finish. These give `stopped`, `waiting`, `running` or `ended` |
 | `input`, `endInput`, `interrupt` | Type into the program, end its input, send it Ctrl+C |
 | `abandon` | End a program that has not ended |
-| `breathe`, `halt` | Let the page's messages in; when `halt` is true, throw `Stopped` |
+| `breathe`, `halt`, `hurry` | Let the page's messages in; when `halt` is true, throw `Stopped`; when `hurry` is true, `follow` gives `running` at once |
 | `pc`, `reg`, `regs`, `setReg` | Read and set registers |
 | `live`, `end`, `out`, `text`, `cut` | Whether a program is there, how it ended, what it printed (`out` as bytes) |
 | `restore` | Go back to the saved machine |

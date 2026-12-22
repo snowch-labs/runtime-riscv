@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
 import * as frame from '../runtime/js/frame.mjs';
-import {download, network} from '../runtime/js/download.mjs';
+import {download, isScript, network} from '../runtime/js/download.mjs';
 
 const BASE = 'https://example.test/runtime-riscv/v0.1.0-rc.1/';
 const VERSION = 'v0.1.0-rc.1';
@@ -583,6 +583,24 @@ test('a save stops at the first quota error', async () => {
   assert.ok(result.fetched + result.errorCount < COUNT, 'it does not try every file');
 });
 
+test('a removal during a save ends it, and the result says so', async () => {
+  // In this page: at the first file after the notices, and at the last one.
+  for (const at of [NOTICES.length + 1, COUNT]) {
+    const t = env(), commands = frame.commands(t.env);
+    let removed;
+    const result = await commands.save({}, (done) => { if (done === at) removed = commands.remove(); }, true);
+    assert.equal((await removed).removed, true);
+    assert.deepEqual([result.complete, result.code], [false, 'removed']);
+    assert.equal((await commands.hello()).saved, 'none');
+    if (at < COUNT) assert.ok(result.fetched < COUNT, 'no more files are fetched');
+  }
+  // In another page, which this one does not hear of.
+  const t = env(), commands = frame.commands(t.env);
+  const result = await commands.save({}, (done) => { if (done === COUNT) t.caches.delete(frame.cacheName(BASE)); }, true);
+  assert.deepEqual([result.complete, result.code], [false, 'removed']);
+  assert.equal((await commands.save({}, null, true)).complete, true);
+});
+
 test('keep turns keeping off for every version, and removing files keeps the setting', async () => {
   const t = env();
   const commands = frame.commands(t.env);
@@ -792,6 +810,60 @@ test('a download that fails, breaks, stalls half way or never answers is tried a
   await assert.rejects(download('u', {sleep: noSleep, offline: () => true,
     fetcher: async () => { calls++; throw TypeError('network'); }}));
   assert.equal(calls, 2, 'a device that is offline gets its answer soon');
+});
+
+test('something else in place of a file is fetched once more, and then it is the network', async () => {
+  const page = '<!doctype html><title>Sign in</title>', check = async (b) => text(b) === 'whole';
+  const get = async (...given) => {
+    const modes = [];
+    const result = await download('u', {sleep: noSleep, check, fetcher: async (_, init) => { modes.push(init.cache); return new Response(given[modes.length - 1]); }})
+      .then((got) => text(got.buffer), (e) => [e.network, e.wrong, e.url]);
+    return [result, modes];
+  };
+  assert.deepEqual(await get(page, 'whole'), ['whole', [undefined, 'reload']]);
+  assert.deepEqual(await get('who', page, 'whole'), [[true, true, 'u'], [undefined, 'reload']]);
+  const bytes = (s) => new TextEncoder().encode(s).buffer;
+  assert.deepEqual([page, '\ufeff\n <html>', '// a module', ''].map((s) => isScript(bytes(s))), [false, false, true, true]);
+  const s = site({files: {...FILES, 'vm.mjs': page}});
+  const failure = await frame.launch(BASE, {onNetwork() {}, onCrash() {}}, {fetcher: s.fetcher, sleep: noSleep}).catch((e) => e);
+  assert.deepEqual([failure.code, failure.path, failure.wrong], ['network', 'vm.mjs', true]);
+  assert.match(frame.crashed(failure).error, /something else.*\(vm\.mjs\).*sign in/);
+  assert.equal(frame.crashed(failure, true).code, 'offline-missing');
+});
+
+test('stop during a start ends it, and a new start does not wait for the old one', async () => {
+  const t = env(), late = [], launch = t.env.launch;
+  t.env.launch = (options) => new Promise((yes) => late.push(async () => yes(await launch(options))));
+  const commands = frame.commands(t.env);
+  const first = commands.start();
+  while (!late.length) await new Promise((done) => setTimeout(done, 1));
+  assert.deepEqual(await commands.stop(), {stopped: true});
+  await assert.rejects(first, /^Error: Stopped$/);
+  assert.deepEqual(await commands.stop(), {stopped: false});
+  const second = commands.start();
+  while (late.length < 2) await new Promise((done) => setTimeout(done, 1));
+  await late[0]();                                     // the old machine comes after all: it is closed
+  await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual([t.closed, t.events], [1, []]);
+  await assert.rejects(async () => commands.run(), {code: 'not-started'});
+  await late[1]();
+  assert.equal((await second).restored, true);
+  assert.deepEqual([t.closed, t.events], [1, []]);
+  await commands.run();
+});
+
+test('a stopped start ends its downloads and its worker', async () => {
+  const over = new AbortController(), calls = [];
+  const slow = frame.launch(BASE, {onNetwork() {}, onCrash() {}, signal: over.signal}, {sleep: noSleep,
+    fetcher: (url, init) => new Promise((_, no) => { calls.push(url); init.signal.addEventListener('abort', () => no(Error('aborted'))); })});
+  over.abort();
+  await assert.rejects(slow);
+  assert.equal(calls.length, frame.START_MODULES.length, 'no new tries');
+  const later = new AbortController(), w = fakeWorker(() => {});
+  frame.launch(BASE, {onNetwork() {}, onCrash() {}, signal: later.signal}, {fetcher: site().fetcher, create: w.create}).catch(() => {});
+  while (!w.url) await new Promise((done) => setTimeout(done, 1));
+  later.abort();
+  assert.equal(w.ended, 1);
 });
 
 test('a slow download that keeps moving is never cut off', async () => {

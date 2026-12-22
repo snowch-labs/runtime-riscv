@@ -24,12 +24,12 @@ export class VM {
   static async create(factory, options = {}) {
     const vm = new VM();
     vm.fresh();
-    vm.log = ''; vm.halt = false; vm.turn = performance.now();
+    vm.log = ''; vm.halt = vm.hurry = false; vm.turn = performance.now();
     vm.M = await factory({onconsole: bytes => vm.console(bytes), print: s => { vm.log += s + '\n'; }, printErr: s => { vm.log += s + '\n'; }, ...options});
     return vm;
   }
 
-  fresh() { this.buffer = ''; this.frames = []; this.inRun = false; this.live = this.away = this.reading = false; this.out = ''; this.cut = false; this.mark = '\x01E'; }
+  fresh() { this.buffer = ''; this.frames = []; this.inRun = false; this.live = this.away = this.reading = false; this.out = ''; this.cut = false; this.room = OUTPUT_LIMIT; this.mark = '\x01E'; }
 
   put(bytes) {
     const at = this.M._malloc(bytes.length || 1);
@@ -56,14 +56,14 @@ export class VM {
       const at = this.buffer.indexOf('\x01');
       const plain = at < 0 ? this.buffer : this.buffer.slice(0, at);
       if (this.inRun) {
-        if (this.out.length + plain.length > OUTPUT_LIMIT) this.cut = true;
-        this.out = (this.out + plain).slice(0, OUTPUT_LIMIT);
+        if (this.out.length + plain.length > this.room) this.cut = true;
+        this.out = (this.out + plain).slice(0, this.room);
       } else this.log = (this.log + plain).slice(-20000);
       if (at < 0) { this.buffer = ''; return; }
       this.buffer = this.buffer.slice(at);
       if (this.inRun) {
         if (this.buffer.length < this.mark.length && this.mark.startsWith(this.buffer)) return;
-        if (!this.buffer.startsWith(this.mark)) { if (this.out.length < OUTPUT_LIMIT) this.out += '\x01'; else this.cut = true; this.buffer = this.buffer.slice(1); continue; }
+        if (!this.buffer.startsWith(this.mark)) { if (this.out.length < this.room) this.out += '\x01'; else this.cut = true; this.buffer = this.buffer.slice(1); continue; }
         const end = this.buffer.indexOf('\n');
         if (end < 0) return;
         this.frames.push({kind: 'E', value: this.buffer.slice(this.mark.length, end)});
@@ -121,7 +121,7 @@ export class VM {
       const state = this.M._rv_tick(SLICE, this.reading ? 0 : 1);
       if (state === 2) return {kind: 'stop'};
       if (state === 1 && !this.frames.length) return {kind: 'idle'};
-      if (performance.now() - start > limit) return {kind: 'timeout'};
+      if (this.hurry || performance.now() - start > limit) return {kind: 'timeout'};
       await this.breathe();
     }
   }
@@ -134,17 +134,20 @@ export class VM {
     if (reply.kind !== 'W') throw Error('The machine did not take the file.');
   }
 
-  async run(command, {shell = false, limit} = {}) {
+  // room: how much output to keep.
+  async run(command, {shell = false, limit, room = OUTPUT_LIMIT} = {}) {
+    this.room = room;
     this.command(shell ? 'S' : 'X', command);
     const reply = await this.until('E', limit);
     if (reply.kind !== 'E') throw Error(`${command.split(' ')[0]} did not finish (${reply.kind}).`);
     this.finished(reply);
-    return {status: this.end.status ?? 128 + this.end.signal, out: this.text()};
+    return {status: this.end.status ?? 128 + this.end.signal, out: this.text(), memory: this.end.memory};
   }
 
   // Load a program and stop at its first instruction.
   async debug(path) {
     this.M._rv_watch(0); this.M._rv_dbg(0, 0);
+    this.room = OUTPUT_LIMIT;
     this.command('D', path);
     const reply = await this.until('G');
     if (reply.kind !== 'G') throw Error('The program did not load.');
@@ -169,9 +172,11 @@ export class VM {
 
   finished(reply) {
     this.live = this.away = false;
-    // 's' and a number: a signal ended the program. Otherwise its exit status.
-    this.end = reply.kind !== 'E' ? {lost: reply.kind} :
-      reply.value[0] === 's' ? {signal: Number(reply.value.slice(1))} : {status: Number(reply.value)};
+    if (reply.kind !== 'E') { this.end = {lost: reply.kind}; return 'ended'; }
+    // 's' and a number: a signal ended the program. Otherwise its exit status. Then 'm' if
+    // Linux ran out of memory, and ended the program or something that it started.
+    const [how, memory] = reply.value.split(' ');
+    this.end = {...(how[0] === 's' ? {signal: Number(how.slice(1))} : {status: Number(how)}), ...(memory && {memory: true})};
     return 'ended';
   }
 

@@ -65,6 +65,7 @@
     {
       "name": "binutils",
       "title": "GNU binutils 2.42, unchanged: as, ld and objdump",
+      "statement": "Files that say \"GPL version 2 or later\" are taken under version 3.",
       "licences": ["GPL-3.0-or-later", "LGPL-2.0-or-later", "LGPL-2.1-or-later", "BSD-3-Clause", "Zlib"],
       "files": ["machine.gz"],
       "notices": ["licences/GPL-3.0.txt", "licences/LGPL-2.1.txt", "licences/libiberty-BSD.txt", "licences/zlib.txt"],
@@ -81,6 +82,7 @@
     {
       "name": "gcc-runtime",
       "title": "Start-up code and helper routines of GCC 13.3.0, linked into each program",
+      "statement": "The project relies on the GCC Runtime Library Exception, version 3.1, to combine these objects with the programs, BusyBox included. The soft-fp files carry their own linking permission.",
       "licences": ["GPL-3.0-or-later", "GCC-exception-3.1", "LGPL-2.1-or-later"],
       "files": ["machine.gz"],
       "notices": ["licences/GPL-3.0.txt", "licences/GCC-exception-3.1.txt", "licences/LGPL-2.1.txt"],
