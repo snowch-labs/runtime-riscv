@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: MIT
 # Ported from tools/release/test_pipeline.py of snowch-labs/runtime-linux (MIT), its pull request 16.
 """Tests for pipeline.py and hosting.py with a fake GitHub API, small fixtures and a local server."""
+import contextlib
 import gzip
 import hashlib
 import http.server
+import io
 import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 
 import archive
@@ -238,6 +241,300 @@ class Built(Temp):
             hosting.extract_pages(tar, data, self.tmp/'dest2')
 
 
+class Hub:
+    """A stand-in for GitHub: releases, tags, attestations and downloads. Every change is in changes."""
+
+    def __init__(self, commit):
+        self.commit = self.head = commit
+        self.releases, self.tags, self.proven, self.changes = {}, {}, set(), []
+        self.passed, self.repository, self.fail = 'success', pipeline.REPO, {}
+
+    def api(self, path, method='GET', fields=None):
+        if method != 'GET':
+            self.changes.append((method, path))
+        rid = int(path.split('/')[1]) if path.startswith('releases/') and path.split('/')[1].isdigit() else None
+        if method == 'POST' and path == 'releases':
+            rid = 100 + len(self.changes)
+            self.releases[rid] = dict(id=rid, author={'login': pipeline.BOT}, assets=[], **fields)
+            return self.releases[rid]
+        if method == 'DELETE' and path.startswith('releases/assets/'):
+            for row in self.releases.values():
+                row['assets'] = [a for a in row['assets'] if str(a['id']) != path.split('/')[-1]]
+            return None
+        if method == 'DELETE':
+            return self.releases.pop(rid) and None
+        if method == 'PATCH':
+            how = self.fail.get('publish')
+            if how != 'nothing':
+                self.releases[rid].update({k: v for k, v in fields.items() if k != 'make_latest'})
+                self.tags[self.releases[rid]['tag_name']] = self.commit
+            if how:
+                raise OSError('no answer')
+            return self.releases[rid]
+        if path.startswith('releases?'):
+            return [json.loads(json.dumps(r)) for r in self.releases.values()] if 'page=1' in path else []
+        if rid:
+            return json.loads(json.dumps(self.releases[rid]))
+        if path.startswith('compare/'):
+            return {'status': 'ahead'}
+        if path == 'commits/main':
+            return {'sha': self.head}
+        if path.startswith('actions/workflows/checks.yml/runs'):
+            return {'workflow_runs': [dict(head_sha=self.commit, head_branch='main', event='push', path=pipeline.CHECKS,
+                                           status='completed', conclusion=self.passed,
+                                           head_repository={'full_name': self.repository})]}
+        if path.startswith('git/matching-refs/tags/'):
+            return [{'ref': 'refs/tags/' + t} for t in self.tags]
+        if path.startswith('git/ref/tags/'):
+            return {'object': {'type': 'commit', 'sha': self.tags[path.split('/')[-1]]}}
+        raise AssertionError('Unexpected read ' + path)
+
+    def upload(self, rid, path, env):
+        self.changes.append(('UPLOAD', path.name))
+        if self.fail.get('upload') == path.name:
+            raise OSError('broke off')
+        if self.fail.get('meanwhile'):
+            self.fail.pop('meanwhile')()
+        data = path.read_bytes() if self.fail.get('damage') != path.name else b'other'
+        self.releases[rid]['assets'].append(dict(
+            id=1000 + len(self.changes), name=path.name, state='uploaded', size=len(data), digest='sha256:' + fx.sha(data),
+            data=data.hex(), browser_download_url=common.download(pipeline.SITE, fx.VERSION, path.name)))
+
+    def attested(self, path, commit):
+        if commit != self.commit or common.sha256_file(path) not in self.proven:
+            raise pipeline.Unproven('No attestation for ' + Path(path).name)
+
+    def fetch(self, url, size, pin, target):
+        """As fetch.fetch: only a published release, and only the right bytes."""
+        name = url.rsplit('/', 1)[1]
+        answer = self.fail.get('download', {}).get(name)
+        found = [a for r in self.releases.values() if not r['draft'] for a in r['assets'] if a['name'] == name]
+        if answer or not found:
+            raise urllib.error.HTTPError(url, answer or 404, 'x', {}, None)
+        data = bytes.fromhex(found[0]['data'])
+        common.require(len(data) == size and fx.sha(data) == pin, 'Public bytes differ')
+        Path(target).write_bytes(data)
+
+    def public(self):
+        return [r for r in self.releases.values() if not r['draft']]
+
+    def names(self):
+        return sorted(a['name'] for a in self.public()[0]['assets'])
+
+
+class Publish(Temp):
+    """The publish job from start to end, with what can go wrong at each point."""
+
+    def setUp(self):
+        super().setUp()
+        self.build, _ = fx.made(self.tmp, s=pipeline.SITE)
+        self.root = Root(self.tmp/'repo', good_manifest()).root
+        self.hub = Hub(fx.COMMIT)
+        self.built = pipeline.examine(self.build, good_manifest(), fx.COMMIT)
+        self.hub.proven = {pin for _, pin in self.built.values()}
+        self.offline = archive.name(pipeline.SITE, fx.VERSION)
+        for patch in (mock.patch.object(pipeline, 'api', self.hub.api), mock.patch.object(pipeline, 'upload', self.hub.upload),
+                      mock.patch.object(pipeline, 'attested', self.hub.attested), mock.patch.object(pipeline.fetch, 'fetch', self.hub.fetch),
+                      mock.patch.object(pipeline.time, 'sleep')):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def job(self, action='build'):
+        """One run of the publish job: stage, then publish."""
+        named = self.tmp/'subjects'
+        named.unlink(missing_ok=True)
+        e = env(GITHUB_SHA=fx.COMMIT, GITHUB_OUTPUT=str(self.out), GITHUB_RUN_ID='7', ACTION=action, SUBJECTS=str(named),
+                GITHUB_STEP_SUMMARY=str(self.tmp/'summary'), CANDIDATE=json.dumps(self.built))
+        pipeline.stage(e, self.hub.api, self.build, named, self.root)
+        self.named = named.read_text()
+        pipeline.publish(e, self.hub.api, self.build, self.root)
+
+    def stops(self, error, action='build'):
+        self.hub.changes.clear()
+        with self.assertRaises(error):
+            self.job(action)
+        return self.hub.changes
+
+    def test_publishes_everything_together_then_only_checks(self):
+        self.job()
+        files = sorted(self.built)
+        self.assertEqual(self.named, pipeline.subjects(self.built))
+        self.assertEqual([c[0] for c in self.hub.changes], ['POST', *['UPLOAD'] * len(files), 'PATCH'])
+        self.assertEqual(self.hub.names(), files)
+        row = self.hub.public()[0]
+        self.assertEqual((row['prerelease'], row['target_commitish'], row['draft']), (True, fx.COMMIT, False))
+        self.assertIn(fx.TAG, (self.tmp/'summary').read_text())
+        self.hub.changes.clear()
+        for action in ('verify', 'build'):
+            self.job(action)
+            self.assertEqual((self.hub.changes, self.named), ([], ''))
+
+    def test_nothing_changes_without_every_attestation(self):
+        for name in self.built:
+            self.hub.proven = {pin for n, (_, pin) in self.built.items() if n != name}
+            self.assertEqual(self.stops(pipeline.Unproven), [], name)
+        self.assertEqual(self.hub.releases, {})
+
+    def test_nothing_changes_when_main_or_the_release_is_not_as_expected(self):
+        def reset():
+            self.hub.head, self.hub.passed, self.hub.repository, self.hub.tags = fx.COMMIT, 'success', pipeline.REPO, {}
+            self.hub.releases.clear()
+        draft = dict(id=5, tag_name=fx.TAG, draft=True, body='By hand', assets=[])
+        for change in (lambda: setattr(self.hub, 'head', 'c' * 40), lambda: setattr(self.hub, 'passed', 'failure'),
+                       lambda: setattr(self.hub, 'repository', 'somebody/fork'),
+                       lambda: self.hub.tags.update({fx.TAG: 'c' * 40}), lambda: self.hub.releases.update({5: draft})):
+            reset()
+            change()
+            self.assertEqual(self.stops((ValueError, SystemExit)), [])
+        reset()
+        self.job()
+
+    def test_a_release_that_appears_after_the_attestation_stops(self):
+        named = self.tmp/'subjects'
+        named.write_text(pipeline.subjects(self.built))
+        e = env(GITHUB_SHA=fx.COMMIT, GITHUB_RUN_ID='7', ACTION='build', SUBJECTS=str(named), CANDIDATE=json.dumps(self.built))
+        self.hub.releases[5] = dict(id=5, tag_name=fx.TAG, draft=False, body='', assets=[])
+        with self.assertRaises(SystemExit):
+            pipeline.publish(e, self.hub.api, self.build, self.root)
+        self.hub.releases.clear()
+        # And when the attested files are not these files, or none was attested.
+        for text in (pipeline.subjects({**self.built, 'more': [1, '0' * 64]}), ''):
+            named.write_text(text)
+            with self.assertRaises(ValueError):
+                pipeline.publish(e, self.hub.api, self.build, self.root)
+        self.assertEqual(self.hub.changes, [])
+
+    def test_an_upload_that_breaks_off_leaves_a_draft_that_the_next_run_replaces(self):
+        self.hub.fail = {'upload': 'linux.tar.xz'}
+        self.stops(OSError)
+        self.assertEqual((self.hub.public(), len(self.hub.releases)), ([], 1))
+        self.hub.fail = {}
+        self.job()
+        self.assertEqual((len(self.hub.releases), self.hub.names()), (1, sorted(self.built)))
+
+    def test_nothing_is_public_when_the_draft_is_not_right_or_somebody_else_was_faster(self):
+        for fail in ({'damage': 'linux.tar.xz'}, {'meanwhile': lambda: self.hub.tags.update({fx.TAG: 'c' * 40})}):
+            self.hub.fail = fail
+            changes = self.stops((ValueError, SystemExit))
+            self.assertNotIn('PATCH', [c[0] for c in changes])
+            self.assertEqual(self.hub.public(), [])
+            self.hub.releases.clear()
+
+    def test_the_last_step_without_an_answer(self):
+        self.hub.fail = {'publish': 'nothing'}          # GitHub did nothing: still a draft
+        changes = self.stops(pipeline.Unsure)
+        self.assertEqual((self.hub.public(), [c for c in changes if c[0] == 'DELETE']), ([], []))
+        self.hub.fail = {'publish': 'done'}             # GitHub did publish
+        self.job()
+        self.assertEqual(self.hub.names(), sorted(self.built))
+
+    def test_a_download_without_an_answer_removes_nothing(self):
+        self.hub.fail = {'download': {'linux.tar.xz': 503}}
+        changes = self.stops(pipeline.Unsure)
+        self.assertEqual([c for c in changes if c[0] == 'DELETE'], [])
+        self.assertEqual(self.hub.names(), sorted(self.built))
+        self.hub.fail = {}
+        self.assertIsNone(self.job('verify'))
+
+    def test_a_wrong_download_removes_only_the_offline_archive(self):
+        self.hub.fail = {'download': {'linux.tar.xz': 404}}
+        changes = self.stops(SystemExit)
+        self.assertEqual([c[0] for c in changes if c[0] == 'DELETE'], ['DELETE'])
+        self.assertEqual(self.hub.names(), sorted(set(self.built) - {self.offline}))
+        # The next run changes nothing, and says that the release is incomplete.
+        self.assertEqual(self.stops(ValueError), [])
+
+    def test_withdraw_leaves_a_draft_alone_and_says_when_it_failed(self):
+        self.job()
+        rid = next(iter(self.hub.releases))
+        self.hub.releases[rid]['draft'] = True
+        self.hub.changes.clear()
+        pipeline.withdraw(self.hub.api, fx.VERSION, rid)
+        self.assertEqual(self.hub.changes, [])
+        self.hub.releases[rid]['draft'] = False
+        with mock.patch.object(pipeline, 'api', lambda *a: None), self.assertRaisesRegex(ValueError, 'Could not confirm'):
+            pipeline.withdraw(self.hub.api, fx.VERSION, rid)
+
+    def test_a_later_check_notices_changed_and_added_files(self):
+        self.job()
+        assets = next(iter(self.hub.releases.values()))['assets']
+        assets.append({**assets[0], 'id': 1, 'name': 'extra.txt',
+                       'browser_download_url': common.download(pipeline.SITE, fx.VERSION, 'extra.txt')})
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.job('verify')
+        self.assertIn('::warning::' + fx.TAG + ' holds files that its build did not make: extra.txt', said.getvalue())
+        assets.pop()
+        proven, self.hub.proven = self.hub.proven, set()
+        self.assertEqual(self.stops(pipeline.Unproven, 'verify'), [])
+        self.hub.proven = proven
+        row = next(a for a in assets if a['name'] == 'linux.tar.xz')
+        row.update(data=b'other'.hex(), size=5, digest='sha256:' + fx.sha(b'other'))
+        self.assertEqual(self.stops(ValueError, 'verify'), [])
+
+    def test_the_weekly_check(self):
+        self.job()
+        live = {'versions': {fx.VERSION: {'state': 'hosted'}}}
+        looks = []
+
+        def weekly(live, wrong=None):
+            def look(want):
+                looks.append(want)
+                return wrong or {}
+            with mock.patch.object(hosting, 'read_state', lambda: ([fx.VERSION], [], {}, {})):
+                return hosting.weekly(self.hub.api, self.tmp/'verdict', live, look)[fx.VERSION]
+        self.assertEqual(weekly(live), dict(hosted=True, unrecorded=False, definite=[], transient=[]))
+        self.assertTrue(all(u.startswith('https://snowch-labs.github.io/runtime-riscv/') for u in looks[0]))
+        for status in (200, 404, 410):                  # 200: other bytes
+            self.assertIn(f'u: status {status}', weekly(live, {'u': status})['definite'])
+        self.assertIn('u: status 503', weekly(live, {'u': 503})['transient'])
+        down = {'versions': {fx.VERSION: {'state': 'suspended', 'recorded': False}}}
+        looks.clear()
+        self.assertEqual(weekly(down), dict(hosted=False, unrecorded=True, definite=[], transient=[]))
+        self.assertEqual(looks, [], 'a version that is down is not looked for on the site')
+        down['versions'][fx.VERSION]['recorded'] = True
+        self.assertFalse(weekly(down)['unrecorded'])
+        self.hub.fail = {'download': {'linux.tar.xz': 404}}
+        self.assertTrue(weekly(down)['definite'])
+        self.hub.fail = {}
+        next(a for a in self.hub.public()[0]['assets'] if a['name'] == 'linux.tar.xz')['digest'] = 'sha256:' + '0' * 64
+        self.assertIn('linux.tar.xz: the release asset differs from the inventory', weekly(down)['definite'])
+
+    def test_the_site_is_built_only_from_a_whole_release(self):
+        self.job()
+        live = {'versions': {}}
+        p = hosting.plan(self.hub.api, live=live, root=Root(self.tmp/'state', None, hosted=[fx.VERSION]).root)
+        turns = iter(range(100))
+
+        def site(live=live, **change):
+            out = self.tmp/f'site{next(turns)}'
+            hosting.site(self.hub.api, out, {**p, **change}, lambda: live)
+            return out
+        self.assertEqual((site()/'runtime-riscv'/fx.VERSION/'machine.gz').read_bytes(), fx.STATE)
+        with self.assertRaisesRegex(ValueError, 'Taken down since'):
+            site({'versions': {fx.VERSION: {'state': 'suspended', 'recorded': False}}})
+        with mock.patch.object(common, 'SITE_LIMIT', 10), self.assertRaisesRegex(ValueError, 'exceeds'):
+            site()
+        self.hub.fail = {'download': {'linux.tar.xz': 404}}
+        with self.assertRaises(SystemExit):
+            site()
+        site(removal_only=True)                         # a takedown of another version does not wait for that
+        self.hub.fail = {}
+        proven, self.hub.proven = self.hub.proven, set()
+        with self.assertRaises(pipeline.Unproven):
+            site()
+        self.hub.proven = proven
+        row = self.hub.public()[0]
+        row['assets'] = [a for a in row['assets'] if a['name'] != self.offline]
+        with self.assertRaisesRegex(ValueError, 'is withdrawn'):
+            site()
+
+    def test_what_an_attestation_must_say(self):
+        self.assertEqual(pipeline.proof('f', SHA), [
+            'gh', 'attestation', 'verify', 'f', '--repo', 'snowch-labs/runtime-riscv', '--cert-identity',
+            'https://github.com/snowch-labs/runtime-riscv/.github/workflows/release.yml@refs/heads/main',
+            '--source-ref', 'refs/heads/main', '--source-digest', SHA, '--deny-self-hosted-runners'])
+
+
 class Definite(unittest.TestCase):
     def test_classification(self):
         self.assertTrue(pipeline.definite(ValueError('Public bytes differ')))
@@ -282,6 +579,15 @@ class Decide(unittest.TestCase):
         self.assertEqual(recorded['versions'][self.V1]['recorded'], True)
         served, _ = hosting.decide([self.V1], [], {}, versions, live=recorded)
         self.assertEqual(served, [self.V1])
+
+    def test_a_takedown_after_the_plan_is_not_undone(self):
+        p = {'served': [self.V1, self.V2]}
+        hosting.still_right(p, None)
+        hosting.still_right(p, {'versions': {self.V1: {'state': 'hosted'}, self.V3: {'state': 'suspended', 'recorded': False}}})
+        # A reviewed pull request may bring back a suspension that was recorded.
+        hosting.still_right(p, {'versions': {self.V1: {'state': 'suspended', 'recorded': True}}})
+        with self.assertRaisesRegex(ValueError, 'Taken down since this deploy was planned: v0.1.0-rc.2'):
+            hosting.still_right(p, {'versions': {self.V2: {'state': 'suspended', 'recorded': False}}})
 
     def test_recorded_reasons(self):
         versions = {self.V1: '1' * 64, self.V2: '2' * 64, self.V3: '3' * 64}
@@ -417,6 +723,21 @@ class Check(unittest.TestCase):
                               sleep=lambda s: now.__setitem__(0, now[0] + s))
         self.assertIn(self.base + '/r/v1/a.bin', wrong)
 
+    def test_a_version_that_was_just_deployed_gets_its_time(self):
+        # What the hosting check uses: right at once is one look, a late file is not wrong yet.
+        want = {k: v for k, v in self.want().items() if v}
+        body = Pages.files.pop('/r/v1/a.bin')
+        now = [0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] >= 600:
+                Pages.files['/r/v1/a.bin'] = body
+        self.assertEqual(hosting.check(want, clock=lambda: now[0], sleep=sleep), {})
+        self.assertGreaterEqual(now[0], 600)
+        now[0] = 0
+        self.assertEqual((hosting.check(want, clock=lambda: now[0], sleep=sleep), now[0]), ({}, 0))
+
     def test_get_refuses_redirects(self):
         class Redirect(Pages):
             def do_GET(self):
@@ -437,10 +758,50 @@ class Watch(unittest.TestCase):
     AT = watch.parse_time('2027-01-06T10:23:00Z')  # a Wednesday
 
     def test_gate(self):
-        self.assertTrue(watch.gate('schedule', None, self.AT))
-        self.assertFalse(watch.gate('schedule', None, self.AT + watch.datetime.timedelta(hours=1)))
-        self.assertTrue(watch.gate('schedule', {'number': 1}, self.AT + watch.datetime.timedelta(hours=1)))
-        self.assertTrue(watch.gate('workflow_dispatch', None, self.AT + watch.datetime.timedelta(hours=1)))
+        hour = watch.datetime.timedelta(hours=1)
+        last_week, now = self.AT - 168 * hour, self.AT
+        self.assertTrue(watch.gate('schedule', None, last_week, now))
+        # The run at 10:23 came late, or was left out. The next one checks.
+        for late in (1, 5, 40):
+            self.assertTrue(watch.gate('schedule', None, last_week, now + late * hour))
+        self.assertTrue(watch.gate('schedule', None, None, now + 40 * hour), 'no result is known')
+        # Checked since Wednesday 10:00: nothing until the next one.
+        for later in (1, 40, 167):
+            self.assertFalse(watch.gate('schedule', None, now, now + later * hour))
+        self.assertFalse(watch.gate('schedule', None, last_week, now - hour), 'not yet due')
+        self.assertTrue(watch.gate('schedule', None, now, now + 168 * hour))
+        self.assertTrue(watch.gate('schedule', {'number': 1}, now, now + hour))
+        self.assertTrue(watch.gate('workflow_dispatch', None, now, now + hour))
+
+    def test_the_last_result(self):
+        def row(at, branch='main', name='verdict'):
+            return {'name': name, 'created_at': at, 'workflow_run': {'head_branch': branch}}
+        asked = []
+
+        def read(rows):
+            return lambda path: asked.append(path) or {'artifacts': rows}
+        self.assertIsNone(watch.last_result(read([])))
+        self.assertEqual(watch.last_result(read([row('2027-01-06T10:40:00Z'), row('2026-12-30T10:40:00Z'),
+                                                 row('2027-01-07T10:40:00Z', 'other'),
+                                                 row('2027-01-08T10:40:00Z', name='release-files')])),
+                         watch.parse_time('2027-01-06T10:40:00Z'))
+        self.assertEqual(asked[0], 'actions/artifacts?name=verdict&per_page=100')
+
+    def test_the_issue_waits_for_the_record_of_a_takedown(self):
+        down = self.verdict(**{'v0_1_0-rc_1': dict(hosted=False, unrecorded=True)})
+        issue = {'number': 3, 'title': watch.TITLE, 'created_at': '2027-01-06T00:00:00Z'}
+        self.assertEqual(watch.decide(down, issue, self.AT), ('none', []))
+        # A takedown by hand has no issue yet.
+        self.assertEqual(watch.decide(down, None, self.AT), ('open', []))
+        self.assertIn('Record it in release/suspended.json', watch.text(down, [], 'run'))
+        calls = []
+        watch.report(down, {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
+        self.assertEqual(calls, [])
+        # Another version that fails meanwhile is still told, and taken down.
+        both = {**down, 'v0.1.0-rc.2': dict(hosted=True, definite=['wrong bytes'], transient=[])}
+        self.assertEqual(watch.decide(both, issue, self.AT), ('comment', ['v0.1.0-rc.2']))
+        # Recorded: the issue closes.
+        self.assertEqual(watch.decide(self.verdict(), issue, self.AT), ('close', []))
 
     def verdict(self, **rows):
         base = {'v0.1.0-rc.1': dict(hosted=True, definite=[], transient=[]),

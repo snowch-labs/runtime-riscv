@@ -74,7 +74,9 @@ jobs:
           ALLOW_OTHER_TOOLS: '1'
         run: |
           set -euo pipefail
-          runtime/tools/collect-source.sh own
+          # When a release is named, collect every source file, with the exact tools, as the release will.
+          if [ "$(tr -d '[:space:]' <release/manifest.json)" = null ]; then own=own; else own=; fi
+          runtime/tools/collect-source.sh $own
           python3 -B tools/release/make.py folder out/runtime out/source \
             "$(node -p "require('./release/site.json').version")" "$(git rev-parse HEAD)" "$RUNNER_TEMP/made"
           npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund

@@ -72,13 +72,15 @@ round is needed: new versions, the new compiler's source, a new machine and its 
 ## Take a version down
 
 Run `pages.yml` by hand and name the version. Only the site changes: the release and its source stay.
+**See that the run ends green.** A newer deploy that waits at the same moment can cancel it, or can be the
+last one to go live. The run is then cancelled or red: run it again.
 Then record it in `release/suspended.json` in a pull request.
 
 ## The hosting check
 
 `weekly.yml` fetches every source file of every release, and every file that the site serves,
-each Wednesday, and each hour while something is wrong. It opens one issue, and closes it
-when all is well again. It takes a version down when a file is missing or has other bytes, or when it could
+each week from Wednesday 10:00 UTC, and each hour while something is wrong. It opens one issue, and closes it
+when all is well again and every suspension on the site is recorded. It takes a version down when a file is missing or has other bytes, or when it could
 not be checked for 24 hours.
 
 **GitHub stops scheduled workflows in a public repository after 60 days without activity.** The check

@@ -114,6 +114,12 @@ SUSPENDED = 'Suspended while a problem is checked.'
 EMERGENCY = 'Suspended by an emergency removal. A reviewed record of the reason follows.'
 
 
+def unrecorded(live):
+    """Versions that the live site shows as suspended by an emergency removal, not recorded yet."""
+    return {v for v, s in ((live or {}).get('versions') or {}).items()
+            if s.get('state') == 'suspended' and not s.get('recorded')}
+
+
 def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reasons=None):
     """Return (served, status). versions: published version -> inventory SHA-256.
 
@@ -127,9 +133,7 @@ def decide(hosted, suspended, withdrawn, versions, live=None, suspend=(), reason
     suspension the repository has not recorded yet. Only a reviewed pull
     request brings a suspended version back.
     """
-    live_versions = (live or {}).get('versions', {})
-    unrecorded = {v for v, s in live_versions.items() if s.get('state') == 'suspended' and not s.get('recorded')}
-    held = set(suspended) | set(suspend) | (unrecorded - set(suspended))
+    held = set(suspended) | set(suspend) | unrecorded(live)
     missing = [v for v in hosted if v not in versions and v not in held]
     require(not missing, 'Not published yet: ' + ', '.join(missing))
     status = {}
@@ -261,6 +265,13 @@ def plan(read, suspend=(), live=None, root=pipeline.ROOT, fetch=get, sleep=time.
                 changed=status != live)
 
 
+def still_right(p, live):
+    """Refuse a plan that would bring back a version taken down since the plan was made."""
+    back = sorted(set(p['served']) & unrecorded(live), key=order)
+    require(not back, 'Taken down since this deploy was planned: ' + ', '.join(back) + '. Nothing was deployed. '
+            'Run the workflow again: the new plan keeps it down.')
+
+
 def assets_of(read, v):
     r = [x for x in pipeline.releases(read, common.tag(SITE, v)) if not x['draft']]
     require(len(r) == 1, f'Expected one published release for {v}')
@@ -338,6 +349,13 @@ def build(read, out, p, local=None):
     return total
 
 
+def site(read, out, p, live=live_status):
+    """The site job: build, which takes minutes, then look at the live site once more as the last thing."""
+    total = build(read, out, p)
+    still_right(p, live())
+    return total
+
+
 def expectations(p, inventories):
     """url -> (size, SHA-256) to be served, or None to be gone."""
     base = SITE['origin']
@@ -387,12 +405,13 @@ def check(want, window=WINDOW, wait=ROUND_WAIT, clock=time.monotonic, sleep=time
         sleep(wait * (3 if 429 in last.values() else 1))
 
 
-def weekly(read, out, live=None):
+def weekly(read, out, live=None, look=check):
     """Every source file of every published version, and every Pages row of every hosted version.
 
     live is the parsed live status.json. A version counts as hosted only when
     hosted.json lists it, suspended.json does not, and the live site serves
-    it. Writes out/verdict.json: per version, definite and transient failures.
+    it. Writes out/verdict.json: per version, definite and transient failures,
+    and whether the site shows a suspension that is not recorded.
     """
     hosted, suspended, _, _ = read_state()
     live_versions = (live or {}).get('versions', {})
@@ -424,13 +443,15 @@ def weekly(read, out, live=None):
                 failures['definite'] += found['definite']
                 failures['transient'] += found['transient']
                 if serving:
-                    wrong = check({SITE['origin'] + r['path']: (r['size'], r['sha256'])
-                                   for r in data['files'] if 'path' in r}, window=0)
+                    # A version that was just deployed can need up to 15 minutes. So check() looks again
+                    # until then before anything counts as wrong. When all is right it looks once.
+                    wrong = look({SITE['origin'] + r['path']: (r['size'], r['sha256'])
+                                   for r in data['files'] if 'path' in r})
                     for url, status in wrong.items():
                         # Wrong bytes, 404 and 410 are definite (contract section 6).
                         kind = 'definite' if status in (200, 404, 410) else 'transient'
                         failures[kind].append(f'{url}: status {status}')
-        verdict[v] = dict(hosted=serving, **failures)
+        verdict[v] = dict(hosted=serving, unrecorded=v in unrecorded(live), **failures)
     Path(out).mkdir(parents=True, exist_ok=True)
     (Path(out)/'verdict.json').write_bytes(common.dumps(verdict))
     return verdict
@@ -455,7 +476,7 @@ if __name__ == '__main__':
         print('No known consumer pins', ', '.join(a[1:]))
     elif a[:1] == ['build'] and len(a) == 3:
         # The Pages artifact is OUT/<folder>, served at <origin><folder>.
-        print('Site bytes', build(read, a[2], common.read_json(a[1])), 'in', Path(a[2])/SITE['folder'])
+        print('Site bytes', site(read, a[2], common.read_json(a[1])), 'in', Path(a[2])/SITE['folder'])
     elif a[:1] == ['check'] and len(a) == 2:
         p = common.read_json(a[1])
         inventories = {}

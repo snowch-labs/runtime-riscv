@@ -17,13 +17,16 @@ const asset = name => name.replaceAll('~', '.');
 // The MIT text of a release is this repository's own LICENSE.
 const place = name => name === 'MIT.txt' ? 'LICENSE' : 'licences/' + name;
 
-test('git holds only small text files', () => {
+test('git holds only small text files, and no credentials', () => {
   assert.ok(files.length > 20);
   for (const name of files) {
     const bytes = fs.readFileSync(at(name));
     assert.ok(!bytes.includes(0), name + ' is not text');
     assert.ok(bytes.length < 200000, name + ' is too big');
     assert.doesNotMatch(name, /\.(wasm|gz|xz|bz2|bin|elf|o|a|cpio|img)$/);
+    // The patterns of runtime-linux's check of its tracked files.
+    assert.doesNotMatch(bytes.toString('latin1'), /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{35,}|github_pat_\w{60,}|AKIA[A-Z0-9]{16}|sk-[\w-]{36,}/, name + ' looks as if it holds a credential');
+    assert.doesNotMatch(name, /(^|\/)(\.env(\..*)?|\.netrc|id_(rsa|ed25519|ecdsa)|.*\.(pem|p12|pfx|key))$/);
   }
 });
 test('every source has a publisher\'s address, a hash and a word on how it was checked', () => {
@@ -126,4 +129,38 @@ test('a release builds the machine again, and stops when a byte differs', () => 
       fs.writeFileSync(`${copy}/out/runtime/${name}`, name);
     }
   } finally { fs.rmSync(copy, {recursive: true}); }
+});
+
+test('a job of a workflow runs only when it may', () => {
+  const main = "github.repository_id == '1506723375' && github.ref == 'refs/heads/main'";
+  const after = "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha && github.event.workflow_run.head_repository.full_name == github.repository))";
+  const jobs = {
+    'release.yml': {
+      // Only for a push to main whose checks passed. A pull request's checks start the workflow too.
+      plan: ['', `${main} && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && ${after}`],
+      build: ['plan', "needs.plan.outputs.action == 'build'"],
+      publish: ['[plan, build]', "!cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.action == 'verify' || (needs.plan.outputs.action == 'build' && needs.build.result == 'success'))"]},
+    'pages.yml': {
+      plan: ['', `${main} && (github.event_name == 'workflow_dispatch' || (${after}`],
+      site: ['plan', "needs.plan.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'"],
+      deploy: ['site', ''], check: ['[plan, deploy]', '']},
+    'weekly.yml': {
+      gate: ['', main], check: ['gate', "needs.gate.outputs.run == 'true'"],
+      report: ['[gate, check]', "${{ !cancelled() && needs.gate.outputs.run == 'true' }}"]}};
+  for (const [file, wanted] of Object.entries(jobs)) {
+    const text = fs.readFileSync(at('.github/workflows/' + file), 'utf8'), found = {};
+    for (const part of text.slice(text.indexOf('\njobs:\n') + 7).split(/^(?=  [\w-]+:$)/m)) {
+      const rule = part.match(/^    if: (?:>-\n((?:      .*\n)+)|(.*)\n)/m), needs = part.match(/^    needs: (.*)$/m);
+      found[part.match(/^  ([\w-]+):/)[1]] = [needs?.[1] ?? '', (rule?.[1] ?? rule?.[2] ?? '').trim().split(/\s+/).join(' ')];
+    }
+    assert.deepEqual(found, wanted, file);
+  }
+  const release = fs.readFileSync(at('.github/workflows/release.yml'), 'utf8'), pages = fs.readFileSync(at('.github/workflows/pages.yml'), 'utf8');
+  // Checked, then attested, then public.
+  const order = ['pipeline.py stage', 'actions/attest-build-provenance@', 'pipeline.py publish'].map(step => release.indexOf(step));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], String(order));
+  assert.match(release, /\n    workflows: \[Checks\]\n    types: \[completed\]\n    branches: \[main\]\n/);
+  assert.match(pages, /\n    workflows: \[Release\]\n    types: \[completed\]\n    branches: \[main\]\n/);
+  // A newer job that waits cancels an older one that waits. So a takedown does not queue with other deploys.
+  assert.match(pages, /\n      group: pages-site-\$\{\{ github\.event_name \}\}\n      cancel-in-progress: false\n/);
 });

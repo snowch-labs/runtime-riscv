@@ -54,8 +54,9 @@ jobs:
     if: needs.plan.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # A takedown has a queue of its own here: a newer deploy that waits cancels an older one that waits.
     concurrency:
-      group: pages-site
+      group: pages-site-${{ github.event_name }}
       cancel-in-progress: false
     permissions:
       contents: read
