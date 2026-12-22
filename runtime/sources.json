@@ -149,7 +149,8 @@
       ],
       "build": false,
       "verified": "signature",
-      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018)."
+      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018).",
+      "index": "noble-updates/main"
     },
     {
       "name": "gcc",
@@ -167,7 +168,8 @@
       ],
       "build": false,
       "verified": "signature",
-      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018)."
+      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018).",
+      "index": "noble-updates/main"
     },
     {
       "name": "gcc",
@@ -185,7 +187,8 @@
       ],
       "build": false,
       "verified": "signature",
-      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018)."
+      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018).",
+      "index": "noble-updates/main"
     },
     {
       "name": "gcc",
@@ -203,7 +206,84 @@
       ],
       "build": false,
       "verified": "signature",
-      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018)."
+      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018).",
+      "index": "noble-updates/main"
+    },
+    {
+      "name": "emscripten",
+      "version": "3.1.6~dfsg-7",
+      "file": "emscripten_3.1.6~dfsg.orig.tar.xz",
+      "size": 18290380,
+      "sha256": "0a91953cc63b118b9553649de48a2d0731e668690b1f5f0189468fe892fa2c1a",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/universe/e/emscripten/emscripten_3.1.6~dfsg.orig.tar.xz",
+      "licence": "MIT or NCSA; its musl: MIT; its compiler-rt: Apache-2.0 WITH LLVM-exception",
+      "part": "Support code in rvemu.wasm and rvemu.mjs",
+      "licences": [
+        "emscripten-copyright.txt",
+        "emscripten-musl-COPYRIGHT.txt",
+        "Apache-2.0-LLVM-exception.txt"
+      ],
+      "build": false,
+      "verified": "signature",
+      "confirmed": "Matches Ubuntu's source index for noble, whose Release file has a good signature by the Ubuntu archive key (2018).",
+      "index": "noble/universe"
+    },
+    {
+      "name": "emscripten",
+      "version": "3.1.6~dfsg-7",
+      "file": "emscripten_3.1.6~dfsg.orig-Xtypes.tar.xz",
+      "size": 4864,
+      "sha256": "62d43b70d7a53fbab60b00bc6f82726bf4f867002bdff2022421d67070881f6f",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/universe/e/emscripten/emscripten_3.1.6~dfsg.orig-Xtypes.tar.xz",
+      "licence": "MIT or NCSA; its musl: MIT; its compiler-rt: Apache-2.0 WITH LLVM-exception",
+      "part": "Support code in rvemu.wasm and rvemu.mjs",
+      "licences": [
+        "emscripten-copyright.txt",
+        "emscripten-musl-COPYRIGHT.txt",
+        "Apache-2.0-LLVM-exception.txt"
+      ],
+      "build": false,
+      "verified": "signature",
+      "confirmed": "Matches Ubuntu's source index for noble, whose Release file has a good signature by the Ubuntu archive key (2018).",
+      "index": "noble/universe"
+    },
+    {
+      "name": "emscripten",
+      "version": "3.1.6~dfsg-7",
+      "file": "emscripten_3.1.6~dfsg-7.debian.tar.xz",
+      "size": 86372,
+      "sha256": "765d78a2be372df814bb3a28df7f83751af4574006a5d646a1eace69c729de81",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/universe/e/emscripten/emscripten_3.1.6~dfsg-7.debian.tar.xz",
+      "licence": "MIT or NCSA; its musl: MIT; its compiler-rt: Apache-2.0 WITH LLVM-exception",
+      "part": "Support code in rvemu.wasm and rvemu.mjs",
+      "licences": [
+        "emscripten-copyright.txt",
+        "emscripten-musl-COPYRIGHT.txt",
+        "Apache-2.0-LLVM-exception.txt"
+      ],
+      "build": false,
+      "verified": "signature",
+      "confirmed": "Matches Ubuntu's source index for noble, whose Release file has a good signature by the Ubuntu archive key (2018).",
+      "index": "noble/universe"
+    },
+    {
+      "name": "emscripten",
+      "version": "3.1.6~dfsg-7",
+      "file": "emscripten_3.1.6~dfsg-7.dsc",
+      "size": 2644,
+      "sha256": "9456fd1db2ad2e8b57bc2752bd03e1d14e70b1682502bb77eca1e974653ff533",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/universe/e/emscripten/emscripten_3.1.6~dfsg-7.dsc",
+      "licence": "MIT or NCSA; its musl: MIT; its compiler-rt: Apache-2.0 WITH LLVM-exception",
+      "part": "Support code in rvemu.wasm and rvemu.mjs",
+      "licences": [
+        "emscripten-copyright.txt",
+        "emscripten-musl-COPYRIGHT.txt",
+        "Apache-2.0-LLVM-exception.txt"
+      ],
+      "build": false,
+      "verified": "signature",
+      "confirmed": "Matches Ubuntu's source index for noble, whose Release file has a good signature by the Ubuntu archive key (2018).",
+      "index": "noble/universe"
     }
   ]
 }

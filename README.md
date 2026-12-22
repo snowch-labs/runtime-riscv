@@ -108,8 +108,9 @@ checks that the two agree. Add the group before a lesson depends on it.
 ## Licence
 
 The original work here is under the MIT licence, in `LICENSE`. Every other part
-keeps its own licence. Each release will carry the complete source of every GPL
-and LGPL part, GCC's included.
+keeps its own licence. Each release will carry the complete source of every
+part in the table, GCC's included, and of Emscripten, whose support code is in
+`rvemu.wasm` and `rvemu.mjs`.
 
 Where our own code comes from:
 

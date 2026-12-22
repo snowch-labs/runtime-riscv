@@ -2,7 +2,7 @@
 // node verify-sources.mjs [DOWNLOADS]
 // Checks each downloaded archive with its publisher: the signature against the
 // key fingerprint in sources.json, and the publisher's checksum where there is one.
-// Needs gpg, gpgv, curl and xz, and Ubuntu's archive keyring for the compiler's packaging.
+// Needs gpg, gpgv, curl and xz, and Ubuntu's archive keyring for the files from Ubuntu.
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -22,17 +22,17 @@ const signed = (s, file) => {
     gpg(['--verify', get(url), file]);
   return done.stdout.toString().split('\n').some(line => line.startsWith('[GNUPG:] VALIDSIG ' + fingerprint));
 };
-const ubuntu = 'http://archive.ubuntu.com/ubuntu/dists/noble-updates/';
-let index;
+const indexes = {};
 const inUbuntu = s => {
-  if (!index) {
-    const release = path.join(temp, 'Release');
+  if (!indexes[s.index]) {
+    const [suite, part] = s.index.split('/'), ubuntu = `http://archive.ubuntu.com/ubuntu/dists/${suite}/`;
+    const release = path.join(temp, 'Release-' + suite);
     execFileSync('gpgv', ['--keyring', '/usr/share/keyrings/ubuntu-archive-keyring.gpg', '-o', release, get(ubuntu + 'InRelease')], {stdio: 'ignore'});
-    const list = get(ubuntu + 'main/source/Sources.xz'), sum = createHash('sha256').update(fs.readFileSync(list)).digest('hex');
-    if (!new RegExp(`^ ${sum} +\\d+ main/source/Sources\\.xz$`, 'm').test(fs.readFileSync(release, 'utf8'))) throw Error('Ubuntu\'s index does not match its signed Release file.');
-    index = execFileSync('xz', ['-dc', '--format=xz', list], big).toString();
+    const list = get(`${ubuntu}${part}/source/Sources.xz`), sum = createHash('sha256').update(fs.readFileSync(list)).digest('hex');
+    if (!new RegExp(`^ ${sum} +\\d+ ${part}/source/Sources\\.xz$`, 'm').test(fs.readFileSync(release, 'utf8'))) throw Error('Ubuntu\'s index does not match its signed Release file.');
+    indexes[s.index] = execFileSync('xz', ['-dc', '--format=xz', list], big).toString();
   }
-  return index.includes(` ${s.sha256} ${s.size} ${s.file}\n`);
+  return indexes[s.index].includes(` ${s.sha256} ${s.size} ${s.file}\n`);
 };
 let bad = 0;
 try {

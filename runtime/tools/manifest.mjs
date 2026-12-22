@@ -42,5 +42,22 @@ make -f debian/rules patch     # Ubuntu's patches
 \`\`\`
 
 The objects come from \`src/libgcc/\`. \`gcc-13-cross\` holds only the packaging that builds this source for RISC-V.
+
+The four \`emscripten\` files are Ubuntu's source package, as published. \`rvemu.wasm\` holds parts of Emscripten's C library
+(from musl), of compiler-rt and of dlmalloc, and \`rvemu.mjs\` is made from its JavaScript. All of that source is in the
+package. Ubuntu ships the library parts ready-made. To make them again, on Ubuntu 24.04 with \`emscripten\` and
+\`dpkg-dev\` installed:
+
+\`\`\`sh
+dpkg-source -x emscripten_3.1.6~dfsg-7.dsc emscripten-source
+(cd emscripten-source && python3 tools/create_dom_pk_codes.py)
+sed "s#^EMSCRIPTEN_ROOT.*#EMSCRIPTEN_ROOT = '$PWD/emscripten-source'#; s/^FROZEN_CACHE.*/FROZEN_CACHE = False/" \\
+  /usr/share/emscripten/.emscripten >emscripten-config
+mkdir cache
+export EM_CONFIG=$PWD/emscripten-config EM_CACHE=$PWD/cache
+\`\`\`
+
+Then run the \`emcc\` command in \`runtime/tinyemu/web/Makefile\` with \`python3 emscripten-source/emcc.py\` in place of
+\`emcc\`. It builds the libraries into \`cache\` first. The result has the same bytes as the released files.
 `);
 console.log(`${rows.length} files, ${total} bytes`);
