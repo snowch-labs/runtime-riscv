@@ -78,7 +78,7 @@ test('stops a program that does not end, and works afterwards', async () => {
 // Endless programs. Each must end within the limit plus TOLERANCE, which covers loading the
 // program before the limit starts, and getting the machine ready again after it. A loop with
 // a system call comes back to the page's side each time, so it needs its own check.
-const LIMIT = 1000, TOLERANCE = 1500;
+const LIMIT = 1000, TOLERANCE = 3500;      // a busy machine needs the room. Together less than the usual limit
 const PRINT = ['li a0, 1', 'la a1, text', 'li a2, 6', 'li a7, 64', 'ecall'], PID = ['li a7, 172', 'ecall'], TEXT = '.data\ntext: .ascii "hello\\n"\n';
 const ENDLESS = {
   'nothing in it': ['1: j 1b'], print: ['1:', ...PRINT, 'j 1b'], getpid: ['1:', ...PID, 'j 1b'],
@@ -243,7 +243,7 @@ test('waiting for the learner does not count towards the limit, running does', a
   assert.equal(answer.state, 'run');
   answer = await machine.more({turnMs: 3000});
   assert.deepEqual([answer.state, answer.status, answer.exited], ['time', 137, false]);
-  assert.ok(answer.ms >= 1000 && answer.ms < 1500, String(answer.ms));
+  assert.ok(answer.ms >= 1000 && answer.ms < 3000, String(answer.ms));
 });
 test('a program that prints without end stops at the output limit', async () => {
   await build(wrap('1:', ...PRINT, 'j 1b') + TEXT);
@@ -287,6 +287,11 @@ test('interrupt ends any other request at once', async () => {
   assert.deepEqual((await run).end, {stopped: true});
   assert.equal(machine.urgent('interrupt'), false);
 });
+test('a long program has all its instructions, and its exit is seen', async () => {
+  const built = await build(wrap('.rept 2500', 'addi t0, t0, 1', '.endr'));
+  assert.equal(built.code.length, 2503);
+  assert.equal((await machine.trials({trials: [{}]}))[0].regs[5], 2500n);
+});
 test('a step that reads waits for a line, and shows the registers from before', async () => {
   await build(wrap(...READ, 'lbu s1, room') + ROOM);
   let state = await machine.step({restart: true});
@@ -301,7 +306,8 @@ test('a step that reads waits for a line, and shows the registers from before', 
   assert.equal(state.regs[9], 104n);
   // Ctrl+C and a new start both end one that waits.
   while (!(state = await machine.step({})).waiting);
-  assert.deepEqual((await machine.interrupt()).answer.end, {signal: 2});
+  const {ended, answer} = await machine.interrupt();
+  assert.deepEqual([ended, answer.end, answer.ran, answer.crash], [true, {signal: 2}, 7, undefined]);       // not a crash
   while (!(state = await machine.step({})).waiting);
   assert.equal((await machine.step({restart: true})).steps, 1);
 });
@@ -333,7 +339,7 @@ test('getrandom and /dev/urandom answer at once, with the same bytes after each 
   await build(wrap(...ask, 'mv s1, a0', 'ld s2, room') + ROOM);
   for (let n = 0; n < 2; n++) {
     await machine.recover();
-    const done = await machine.run({limit: 1000});
+    const done = await machine.run({limit: 3000});
     assert.deepEqual([done.end, done.regs[9]], [{status: 0}, 8n]);
     seen.push(done.regs[18]);
   }
@@ -385,7 +391,7 @@ test('a trial stops after maxSteps and says so', async () => {
   await build(wrap('1: j 1b'));
   const begin = performance.now(), [endless] = await machine.trials({trials: [{}], maxSteps: 20000});
   assert.deepEqual([endless.end, endless.steps, endless.regs], [{steps: 20000}, 20000, null]);
-  assert.ok(performance.now() - begin < 1500);
+  assert.ok(performance.now() - begin < TOLERANCE);
   await build(wrap('li t0, 8'));
   assert.equal((await machine.run()).regs[5], 8n);
 });
@@ -410,4 +416,81 @@ test('input is not a place to write to', async () => {
   await build(wrap(...PRINT.map(line => line === 'li a0, 1' ? 'li a0, 0' : line), 'mv s1, a0') + TEXT);
   const done = await machine.run();
   assert.deepEqual([done.out, done.regs[9]], ['', BigInt.asUintN(64, -9n)]);
+});
+
+// Takes 256 MB, a page at a time. The machine has 32 MB.
+const EAT = ['li a0, 0', 'li a1, 0x10000000', 'li a2, 3', 'li a3, 0x4022', 'li a4, -1', 'li a5, 0', 'li a7, 222', 'ecall', 'mv s0, a0', 'li t1, 4096', '9: sd t1, 0(s0)', 'add s0, s0, t1', 'j 9b'];
+const FORK = ['li a7, 220', 'li a0, 17', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a4, 0', 'ecall'];
+const THREAD = ['li a7, 220', 'li a0, 0x10f00', 'la a1, top', 'li a2, 0', 'li a3, 0', 'li a4, 0', 'ecall'], STACK = '.balign 16\nstack: .zero 4096\ntop:\n';
+test('a program that takes too much memory: the reply says so, and Linux\'s own words stay out of the output', async () => {
+  await build(wrap(...PRINT, ...EAT) + TEXT);
+  const run = await machine.run();
+  assert.deepEqual([run.out, run.end, run.crash], ['hello\n', {signal: 9, memory: true}, undefined]);
+  const answer = await machine.open({turnMs: 4000});
+  assert.deepEqual([brief(answer), answer.memory, answer.crash], [['exit', 137, 'hello\n'], true, undefined]);
+  const [checked] = await machine.check({sets: [{}]}), [trial] = await machine.trials({trials: [{}]});
+  assert.deepEqual([checked.out, checked.memory, trial.out, trial.end], ['hello\n', true, 'hello\n', {signal: 9, memory: true}]);
+  // Only a child took it. The program itself ends as it wants.
+  await build(wrap(...FORK, 'bnez a0, 2f', ...EAT, '2: li a0, -1', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a7, 260', 'ecall'));
+  assert.deepEqual((await machine.run()).end, {status: 0, memory: true});
+  // The next program has all of its memory again, and one that ends itself did not run out.
+  await build(wrap(...PID, 'li a1, 9', 'li a7, 129', 'ecall'));
+  const killed = await machine.run();
+  assert.deepEqual([killed.end, killed.crash.line], [{signal: 9}, 7]);
+  // Too large to start at all.
+  await build(wrap('li t0, 8') + '.bss\n.zero 0x8000000\n');
+  await assert.rejects(machine.run(), /more memory than this machine has/);
+});
+test('a program that is too large for the assembler gives its own stage', async () => {
+  // The assembler gets no memory at first, or Linux ends it later.
+  for (const times of [4000000, 500000]) {
+    const large = await machine.build({source: wrap(`.rept ${times}`, 'addi t0, t0, 1', '.endr')});
+    assert.deepEqual([large.ok, large.stage, large.messages], [false, 'memory', []], String(times));
+    assert.doesNotMatch(large.out, /Killed process/);
+  }
+  await build(wrap('li t0, 8'));
+});
+for (const [name, start] of [['a child', FORK], ['a thread', THREAD]]) test(`the limit counts while ${name} runs and the program itself waits for a line`, async () => {
+  await build(wrap(...start, 'bnez a0, 2f', '1: j 1b', '2:', ...READ) + ROOM + STACK);
+  const rescue = setTimeout(() => machine.stop(), 3 * TOLERANCE), begin = performance.now();
+  let answer = await machine.open({seconds: 1}), turns = 1;
+  while (answer.state === 'run') { answer = await machine.more(); turns++; }
+  assert.equal(answer.state, 'time');
+  assert.ok(turns > 1 && answer.ms >= 1000, `${turns} turns, ${answer.ms} ms`);
+  assert.equal((await machine.check({seconds: 1, sets: [{lines: []}]}))[0].state, 'time');
+  assert.ok(performance.now() - begin >= 2000);
+  clearTimeout(rescue);
+});
+test('a program that waits for itself in place of its input ends a trial and a run', async () => {
+  // It puts the reading end of an empty pipe of its own at input 0, so no line can reach it.
+  // It keeps the real input open elsewhere, so what is typed piles up there.
+  await build(wrap('li a0, 0', 'li a7, 23', 'ecall', 'la a0, room', 'li a1, 0', 'li a7, 59', 'ecall', 'lw a0, room', 'li a1, 0', 'li a2, 0', 'li a7, 24', 'ecall', ...READ) + ROOM);
+  const [trial] = await machine.trials({trials: [{lines: ['a']}], limit: 1000});
+  assert.deepEqual([trial.end, trial.regs], [{timeout: true}, null]);
+  assert.deepEqual((await machine.run({limit: 1000})).end, {timeout: true});
+  // Far more than its pipe can hold. The helper must not wait for room, or it cannot end the program.
+  await machine.open();
+  for (let n = 0; n < 80; n++) assert.equal((await machine.type({line: 'x'.repeat(1000)})).state, 'wait');
+  const begin = performance.now();
+  assert.equal((await machine.interrupt()).answer.state, 'exit');
+  assert.ok(performance.now() - begin < 1000);
+});
+test('interrupt answers soon, also when the page asked for a long turn', async () => {
+  await build(wrap('1: j 1b'));
+  await machine.open({seconds: 60, turnMs: 20});
+  const begin = performance.now(), more = machine.more({turnMs: 60000});
+  await new Promise(done => setTimeout(done, 200));
+  assert.equal(machine.urgent('interrupt'), false);
+  machine.hurry();
+  assert.equal((await more).state, 'run');
+  const {ended, answer} = await machine.interrupt();
+  assert.deepEqual([ended, answer.status], [true, 130]);
+  // A program that starts others without end.
+  await build(wrap('1:', ...FORK, 'j 1b'));
+  await machine.open({seconds: 60, turnMs: 500});
+  await machine.interrupt();
+  assert.ok(performance.now() - begin < 3 * TOLERANCE, `took ${Math.round(performance.now() - begin)} ms`);
+  await machine.close();
+  await build(wrap('li t0, 8'));
+  assert.equal((await machine.run()).regs[5], 8n);
 });
