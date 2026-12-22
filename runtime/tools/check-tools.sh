@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Stops when an installed tool that shapes the released files is not the version
-# in versions.txt. Node is not one of them: its version does not change the bytes. The compiler's own objects end up in each program, and a
-# release publishes the source of exactly that compiler version.
+# in versions.txt. The compiler's own objects end up in each program, and a release
+# publishes the source of exactly that compiler version. Node is not on the list:
+# its version does not change the bytes.
 #
 # ALLOW_OTHER_TOOLS=1 turns the stop into a warning. Use it for tests only.
 set -euo pipefail
