@@ -3,6 +3,9 @@
 // table in README.md (a test checks that they agree). A group gives lists of
 // cases; each case is a few lines of assembly that end with the instruction under
 // test. A case may use any register but sp, which it may read and not change.
+// Optional for a group: data (more lines for the data section), area (how many
+// 8-byte words of memory to compare, see frame.mjs) and far (landing places).
+import {FAR} from './frame.mjs';
 const hex = value => '0x' + BigInt.asUintN(64, BigInt(value)).toString(16);
 
 // The same numbers on every run, so a failure can be repeated. The generator is
@@ -42,6 +45,7 @@ const MUL = ['mul', 'mulh', 'mulhu', 'mulhsu', 'div', 'divu', 'rem', 'remu', 'mu
 const LOGIC_I = ['andi', 'ori', 'xori', 'slti', 'sltiu'], SHIFT_I = ['slli', 'srli', 'srai'], SHIFT_W = ['slliw', 'srliw', 'sraiw'];
 
 const MEMORY = '.balign 16\nbytes: .dword 0x8070605040302010, 0xf1e2d3c4b5a69788, 0x00ff7f8001fe807f, 0x7fffffff80000000\nscratch: .zero 64\n';
+const AREA = 640;                  // 5,120 bytes: every address that a store near the middle can reach
 function memory() {
   const list = [], size = {b: 1, h: 2, w: 4, d: 8};
   for (const op of ['lb', 'lbu', 'lh', 'lhu', 'lw', 'lwu', 'ld']) for (let at = 0; at < 32; at += size[op[1]])
@@ -50,6 +54,13 @@ function memory() {
     list.push({name: `${op} ${at}`, code: `  la a0, scratch+32\n${li('a1', value)}\n  sd x0, 0(a0)\n  sd x0, 8(a0)\n  ${op} a1, ${at}(a0)\n  ld a2, 0(a0)\n  ld a3, 8(a0)`});
   for (const [load, store, step] of [['flw', 'fsw', 4], ['fld', 'fsd', 8]]) for (let at = 0; at < 32; at += step)
     list.push({name: `${load} and ${store} ${at}`, code: `  la a0, bytes\n  ${load} fa0, ${at}(a0)\n  la a1, scratch\n  ${store} fa0, 8(a1)\n  ld a2, 8(a1)`});
+  // Every kind of offset, up and down, in a larger area.
+  for (const op of ['sb', 'sh', 'sw', 'sd', 'fsw', 'fsd']) { const step = size[op.at(-1)] ?? 8;
+    for (const at of [-2048, -1024, -520, -256, -128, -64, -32, -16, -8, -step, step, 24, 40, 72, 136, 264, 520, 1032, 2040, 2048 - step])
+      list.push({name: `${op} ${at}`, code: `  la a0, middle\n${li('a1', BigInt(at + 5000) * 0x0123456789abcdefn)}\n${op[0] === 'f' ? `  fmv.d.x fa1, a1\n  ${op} fa1` : `  ${op} a1`}, ${at}(a0)`}); }
+  for (const op of ['lb', 'lbu', 'lh', 'lhu', 'lw', 'lwu', 'ld', 'flw', 'fld']) for (const at of [-2048, -1024, -512, -256, -128, -64, -32, 32, 64, 128, 256, 512, 1024, 2040])
+    list.push({name: `${op} ${at}`, code: `  la a0, middle\n  ${op} ${op[0] === 'f' ? 'fa1' : 'a1'}, ${at}(a0)`});
+  list.push({name: 'store below through a register above', code: '  la a0, middle+1024\n  li a1, -7\n  sd a1, -1536(a0)'}, {name: 'store x0', code: '  la a0, middle\n  sd x0, 96(a0)'});
   list.push({name: 'load into the base register', code: '  la a0, bytes\n  ld a0, 8(a0)'}, {name: 'load into x0', code: '  la a0, bytes\n  ld x0, 8(a0)'});
   return list;
 }
@@ -67,8 +78,46 @@ function branches() {
     {name: 'jalr clears the lowest bit', code: '  la a1, 1f\n  jalr a0, 1(a1)\n  li a2, 2\n1:'},
     {name: 'jalr into its own base', code: '  la a1, 1f\n  jalr a1, 0(a1)\n  li a2, 2\n1:'},
     {name: 'call and return', code: '  la a1, 1f\n  j 2f\n1: li a2, 7\n  ret\n2: jalr a1'});
+  // Distances. A branch reaches 4 KB, jal 1 MB, jalr 2 KB from its register.
+  const skip = n => `  .fill ${n}, 4, 0x13\n`;     // n times "nop"
+  const forward = (jump, n) => ({name: `${jump} forward over ${n} instructions`, code: `  li a0, -5\n  li a1, 5\n  li a2, 1\n  ${jump}, 1f\n  li a2, 2\n${skip(n)}1:`});
+  const back = (jump, n) => ({name: `${jump} back over ${n} instructions`, code: `  li a0, -5\n  li a1, 5\n  li a2, 1\n  j 2f\n1: addi a2, a2, 5\n  j 3f\n${skip(n)}2: ${jump}, 1b\n  li a2, 2\n3:`});
+  for (const n of [1, 2, 3, 6, 14, 30, 62, 126, 254, 510, 1021]) list.push(forward('bne a0, a1', n), back('bne a0, a1', n), forward('jal a3', n), back('jal a3', n));
+  for (const jump of ['blt a0, a1', 'bge a1, a0', 'bltu a1, a0', 'bgeu a0, a1', 'beq a0, a0']) list.push(forward(jump, 1021), back(jump, 1021));
+  list.push({name: 'a far branch that is not taken', code: `  li a2, 1\n  bne x0, x0, 1f\n  li a2, 2\n  j 1f\n${skip(900)}1:`});
+  for (const [place] of FAR) for (const jump of ['jal a3,', 'call']) list.push({name: `${jump} ${place}`, code: `  la s11, 1f\n  li a2, 0\n  ${jump} ${place}\n  li a2, 99\n1:`});
+  for (const at of [-2048, -1024, -500, -256, -128, -64, -32, -16, -8, -4, 4, 8, 16, 32, 64, 128, 256, 1024, 2044])
+    list.push({name: `jalr ${at}`, code: `  la a1, 1f\n  addi a1, a1, ${-at / 2}\n  addi a1, a1, ${-at / 2}\n  jalr a0, ${at}(a1)\n  li a2, 2\n1:`});
   return list;
 }
+
+// Atomic instructions, one hart. Only what the manual fixes: for example, an SC may
+// or may not succeed after a store to the same place, so that is not here.
+function atomics() {
+  const list = [], at = place => `  la a0, middle${place}`;
+  for (const w of ['w', 'd']) {
+    const lr = `lr.${w}`, sc = `sc.${w}`;
+    for (const value of [-1n, 0x80000000n, 0x0123456789abcdefn]) list.push({name: `${lr} then ${sc}`, code: `${at('')}\n${li('a1', value)}\n  ${lr} a2, (a0)\n  ${sc} a3, a1, (a0)`});
+    list.push({name: `${lr} alone`, code: `${at('+8')}\n  ${lr} a2, (a0)`},
+      {name: `${sc} without a reservation`, code: `${at('')}\n  ${sc} x0, x0, (a0)\n  li a1, 77\n  ${sc} a3, a1, (a0)`},
+      {name: `a second ${sc} fails`, code: `${at('')}\n  li a1, 5\n  li a4, 6\n  ${lr} a2, (a0)\n  ${sc} a3, a1, (a0)\n  ${sc} a5, a4, (a0)`},
+      {name: `${sc} elsewhere fails and ends the reservation`, code: `${at('')}\n  la a6, middle+1024\n  li a1, 7\n  li a4, 8\n  ${lr} a2, (a0)\n  ${sc} a3, a1, (a6)\n  ${sc} a5, a4, (a0)`},
+      {name: `a new ${lr} moves the reservation`, code: `${at('')}\n  la a6, middle+1024\n  li a1, 9\n  ${lr} a2, (a0)\n  ${lr} a3, (a6)\n  ${sc} a4, a1, (a6)`},
+      {name: `${lr} and ${sc} with every order bit`, code: `${at('+16')}\n  li a1, 11\n  ${lr}.aqrl a2, (a0)\n  ${sc}.aqrl a3, a1, (a0)`},
+      {name: `a loop with ${lr} and ${sc}`, code: `${at('-16')}\n  li a5, 10\n1: ${lr} a2, (a0)\n  add a2, a2, a5\n  ${sc} a3, a2, (a0)\n  bnez a3, 1b\n  addi a5, a5, -1\n  bnez a5, 1b`});
+    for (const op of ['amoswap', 'amoadd', 'amoxor', 'amoand', 'amoor', 'amomin', 'amomax', 'amominu', 'amomaxu']) {
+      const full = `${op}.${w}`;
+      list.push(...pairs(INTS.filter((_, i) => i % 2 === 0 || i > 11), (a, b) => ({name: `${full} ${hex(a)}, ${hex(b)}`, code: `${at('+32')}\n${li('a1', a)}\n${li('a2', b)}\n  sd a1, 0(a0)\n  ${full} a3, a2, (a0)`})),
+        ...['.aq', '.rl', '.aqrl'].map(order => ({name: full + order, code: `${at('-32')}\n  li a2, 3\n  ${full}${order} a3, a2, (a0)`})),
+        {name: `${full} into x0`, code: `${at('')}\n  li a2, 3\n  ${full} x0, a2, (a0)`}, {name: `${full} into its own base`, code: `${at('')}\n  li a2, 3\n  ${full} a0, a2, (a0)`}, {name: `${full} into its own source`, code: `${at('')}\n  li a2, 3\n  ${full} a2, a2, (a0)`},
+        ...(w === 'w' ? [{name: `${full} at the upper half`, code: `${at('+4')}\n  li a2, -3\n  ${full} a3, a2, (a0)`}] : []));
+    }
+  }
+  return list;
+}
+// Every reserved field of fence and fence.i, set in turn. The manual says to ignore them.
+const fences = () => ['fence', 'fence rw, w', 'fence.tso', 'fence.i', ...[7, 8, 15, 19, 28, 31].map(bit => `.word 0x${((0x0ff0000f | 1 << bit) >>> 0).toString(16)}`), ...[7, 11, 15, 19, 20, 24, 28, 30].map(bit => `.word 0x${(0x100f | 1 << bit).toString(16)}`)]
+  .map(code => ({name: code, code: `  li a0, 1\n  ${code}\n  addi a0, a0, 1`}));
 
 // Floating point. Flags are cleared before each case. The rounding mode changes from case to case; "dyn" takes it from frm.
 const mode = i => i % 6 < 5 ? {before: '', suffix: ', ' + ROUND[i % 6]} : {before: `  li t1, ${Math.floor(i / 6) % 5}\n  fsrm t1\n`, suffix: ''};
@@ -114,11 +163,13 @@ function mixedFloat(seed, count) {
 
 export const GROUPS = [
   {name: 'integer-add', covers: 'add, sub, addi, lui, auipc and their 32-bit forms', cases: () => [...ADD.flatMap(both), ...immediate('addi', IMMEDIATES), ...immediate('addiw', IMMEDIATES), ...reuse(ADD),
-    ...[0, 1, 0x7ffff, 0x80000, 0xfffff].flatMap(n => [{name: `lui ${n}`, code: `  lui a0, ${n}`}, {name: `auipc ${n}`, code: `  auipc a0, ${n}`}])]},
+    ...[...[0, 1, 0x7ffff, 0x80000, 0xfffff], ...Array.from({length: 20}, (_, i) => 1 << i), ...Array.from({length: 20}, (_, i) => 0xfffff ^ 1 << i), 0x12345, 0xabcde, 0x55555, 0xaaaaa].flatMap(n => [{name: `lui ${n}`, code: `  lui a0, ${n}`}, {name: `auipc ${n}`, code: `  auipc a0, ${n}`}])]},
   {name: 'integer-logic', covers: 'and, or, xor, shifts, slt, their immediate and 32-bit forms', cases: () => [...LOGIC.flatMap(both), ...LOGIC_I.flatMap(op => immediate(op, IMMEDIATES)),
     ...SHIFT_I.flatMap(op => immediate(op, [0, 1, 31, 32, 63])), ...SHIFT_W.flatMap(op => immediate(op, [0, 1, 15, 31])), ...reuse(LOGIC)]},
-  {name: 'memory', covers: 'loads and stores of 1, 2, 4 and 8 bytes at aligned addresses, flw, fld, fsw, fsd', data: MEMORY, cases: memory},
-  {name: 'branches', covers: 'the six branches, jal, jalr', cases: branches},
+  {name: 'memory', covers: 'loads and stores of 1, 2, 4 and 8 bytes at aligned addresses, flw, fld, fsw, fsd, offsets from -2048 to 2047', data: MEMORY, area: AREA, cases: memory},
+  {name: 'branches', covers: 'the six branches, jal, jalr, near and far', far: true, cases: branches},
+  {name: 'atomics', covers: 'A: lr, sc and the nine amo instructions', area: AREA, cases: atomics},
+  {name: 'fence', covers: 'fence and fence.i, with reserved fields set', cases: fences},
   {name: 'multiply', covers: 'M: multiply, divide and remainder, with division by zero and overflow', cases: () => [...MUL.flatMap(both), ...reuse(MUL)]},
   {name: 'single', covers: 'F: arithmetic, fused, square root, sign, min, max, compare, classify, all rounding modes and flags', cases: () => single('s')},
   {name: 'double', covers: 'D: the same for double precision', cases: () => single('d')},
@@ -132,7 +183,6 @@ const LONG = 600;                  // frame.mjs splits groups into programs of t
 // Not compared today. The README says so too.
 export const NOT_COMPARED = [
   {name: 'compressed', why: '16-bit instructions (C). Linux and the tools use them. Lesson programs do not.'},
-  {name: 'atomics', why: 'lr, sc and amo instructions (A).'},
   {name: 'paging', why: 'address translation, page faults, privilege modes and interrupts. QEMU user mode has none of these, so they need QEMU system mode.'},
   {name: 'misaligned', why: 'loads and stores at addresses that are not a multiple of their size.'},
   {name: 'counters', why: 'cycle, time and instret. Their values differ between machines by design.'},

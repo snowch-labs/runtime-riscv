@@ -70,8 +70,9 @@ node tests/qemu/compare.mjs
 TinyEMU has had no release since 2019, so this repository looks after it. The
 safety net is a second emulator. `tests/qemu/compare.mjs` runs the same programs
 on this runtime and on QEMU. After each tested instruction it compares every
-register: `x0` to `x31`, `f0` to `f31` and `fcsr`. **Any difference fails.** The
-check `qemu` runs on every pull request. Make it a required check on `main`.
+register: `x0` to `x31`, `f0` to `f31` and `fcsr`. Groups that store to memory also
+compare 5 KB of it, so a store to the wrong place shows. **Any difference fails.**
+The check `qemu` runs on every pull request, and `main` requires it.
 
 QEMU is a second opinion, not the standard. When the two differ, read the RISC-V
 manual to see which one is wrong.
@@ -82,8 +83,10 @@ manual to see which one is wrong.
 |---|---|
 | `integer-add` | add, sub, addi, lui, auipc and their 32-bit forms |
 | `integer-logic` | and, or, xor, shifts, slt, their immediate and 32-bit forms |
-| `memory` | loads and stores at aligned addresses, floating point ones too |
-| `branches` | the six branches, jal, jalr |
+| `memory` | loads and stores at aligned addresses, floating point ones too, with offsets from -2048 to 2047 |
+| `branches` | the six branches, jal, jalr, near and as far as they reach |
+| `atomics` | lr, sc and the nine amo instructions, on one hart |
+| `fence` | fence and fence.i, with reserved fields set |
 | `multiply` | multiply, divide and remainder |
 | `single` | single precision: arithmetic, fused, compare, all rounding modes and flags |
 | `double` | the same for double precision |
@@ -97,7 +100,6 @@ manual to see which one is wrong.
 | Group | Why it matters |
 |---|---|
 | `compressed` | 16-bit instructions. Linux and the tools use them. Lesson programs do not |
-| `atomics` | lr, sc and amo instructions |
 | `paging` | Address translation, page faults, privilege modes and interrupts. These need QEMU's system mode |
 | `misaligned` | Loads and stores at addresses that are not a multiple of their size |
 | `counters` | cycle, time and instret. Their values differ by design |
