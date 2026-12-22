@@ -16,7 +16,8 @@ that does it.
 ## Files on the site
 
 - [ ] The notices page, static HTML
-- [ ] `frame.html` with its module, `sw.js`, `offline-manifest.json` (core set, notices first), `status.json` and the list of versions
+- [x] `frame.html` with its module, and `sw.js`, which keeps the notices before any other file
+- [ ] `offline-manifest.json` (core set), `status.json` and the list of versions. `tests/browser/stage.mjs` makes stand-ins.
 - [ ] The runtime is served from its own release. A course must not carry runtime files. State this in the README and in the shared contract.
 - [ ] A comment at the top of each module with the addresses of the notices and of the release
 - [x] The same addresses in a file inside the guest

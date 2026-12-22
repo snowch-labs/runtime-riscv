@@ -1,38 +1,46 @@
 // SPDX-License-Identifier: MIT
 // Runs the machine away from the page, so the page stays quick. One request at a
 // time, except "stop" and some interrupts, which do not wait for the others.
-import {Engine} from './engine.mjs';
+import {Engine, hash} from './engine.mjs';
+import {download, network} from './download.mjs';
 
 // The requests a page may make. INTERFACE.md describes them.
 export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'interrupt', 'stop', 'restore', 'exec'];
 const base = new URL('.', import.meta.url);
 let engine, starting;
 
-async function get(name, progress) {
-  const reply = await fetch(new URL(name, base));
-  if (!reply.ok) throw Error(`${name} did not load (${reply.status}).`);
-  if (!progress || !reply.body) return new Uint8Array(await reply.arrayBuffer());
-  const reader = reply.body.getReader(), parts = [];
-  let size = 0;
-  for (;;) {
-    const {done, value} = await reader.read();
-    if (done) break;
-    parts.push(value); size += value.length; progress(size);
-  }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const part of parts) { all.set(part, at); at += part.length; }
-  return all;
+// Import one module. A browser gives an import no time limit, and its error names no cause.
+async function load(file, limit = 30000) {
+  const url = new URL(file, base).href;
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(no, limit, TypeError('no data')); });
+  try { return await Promise.race([import(url), late]); }
+  // A SyntaxError: the file was cut off, or is something else.
+  catch (error) { throw error instanceof TypeError || error instanceof SyntaxError ? Object.assign(Error(`${url} ${error.message}`), {network: true, wrong: error instanceof SyntaxError, url}) : error; }
+  finally { clearTimeout(timer); }
 }
 
-export async function handle(name, data, progress = () => {}) {
+// Whether bytes that came are the file. "network" is the answer when they are not: a sign-in
+// page, or half a file, says nothing about the machine. machine.json knows the others' SHA-256,
+// and the frame sends that of machine.json: {info}.
+const parse = buffer => { try { return JSON.parse(new TextDecoder().decode(buffer)); } catch { return null; } };
+const isInfo = buffer => { const info = parse(buffer); return [info?.emulator, info?.sha256, info?.downloadSha256].every(text => /^[0-9a-f]{64}$/.test(text)); };
+const matches = (...names) => async (buffer, info) => !globalThis.crypto?.subtle || names.map(name => info[name]).includes(await hash(buffer));
+
+// tell: {part(from 0 to 1), network({state, path})}
+export async function handle(name, data, tell = {}) {
   if (!REQUESTS.includes(name)) throw Error(`There is no request "${name}".`);
   if (name === 'start') {
     starting ??= (async () => {
+      const late = network(event => tell.network?.(event));
+      const get = async (file, check, onProgress) => new Uint8Array(
+        (await download(new URL(file, base).href, {check, onProgress, onState: late(file)})).buffer);
       const [{default: factory}, info] = await Promise.all([
-        import(new URL('rvemu.mjs', base)), get('machine.json').then(bytes => JSON.parse(new TextDecoder().decode(bytes)))]);
+        load('rvemu.mjs'), get('machine.json', async buffer => isInfo(buffer) && (!data?.info || !globalThis.crypto?.subtle || await hash(buffer) === data.info)).then(parse)]);
+      const is = (...names) => buffer => matches(...names)(buffer, info);
       const made = new Engine({factory, options: {locateFile: file => new URL(file, base).href}, info,
-        wasm: () => get('rvemu.wasm'), packed: () => get('machine.gz', size => progress(size / info.download))});
+        // A server may already have undone the compression.
+        wasm: () => get('rvemu.wasm', is('emulator')), packed: () => get('machine.gz', is('downloadSha256', 'sha256'), size => tell.part?.(size / info.download))});
       const times = await made.start();
       engine = made;
       return times;
@@ -41,8 +49,17 @@ export async function handle(name, data, progress = () => {}) {
   }
   if (name === 'stop') return engine?.stop() ?? {stopped: false};
   if (name === 'interrupt' && !engine) return {interrupted: false, ended: true};    // still starting
-  await handle('start', null, progress);
+  await handle('start', null, tell);
   return engine[name](data ?? {});
+}
+
+// What a page learns of a failure: the text, and for some a code. "network": a file did
+// not come. "crash": the machine itself broke, so only a new worker helps.
+export function failure(error) {
+  const text = String(error?.message ?? error);
+  if (error?.network) return {error: text, code: 'network', path: error.url.slice(base.href.length), ...(error.wrong && {wrong: true})};
+  if (error instanceof WebAssembly.RuntimeError) return {error: text, code: 'crash'};
+  return {error: text};
 }
 
 if (typeof WorkerGlobalScope !== 'undefined') {
@@ -51,8 +68,9 @@ if (typeof WorkerGlobalScope !== 'undefined') {
     if (name === 'interrupt') engine?.hurry();
     if (name === 'stop' || (engine ? engine.urgent(name) : name === 'interrupt')) { handle(name, data).then(reply => postMessage({id, reply})); return; }
     chain = chain.then(async () => {
-      try { postMessage({id, reply: await handle(name, data, part => postMessage({id, part}))}); }
-      catch (error) { postMessage({id, error: String(error?.message ?? error)}); }
+      try { postMessage({id, reply: await handle(name, data, {part: part => postMessage({id, part}), network: event => postMessage({event: 'network', ...event})})}); }
+      catch (error) { postMessage({id, ...failure(error)}); }
     });
   };
+  postMessage({event: 'ready'});
 }

@@ -17,7 +17,7 @@ export function cleanLine(text) {
   while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;       // do not cut a character in two
   return new TextDecoder().decode(bytes.subarray(0, end));
 }
-const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
+export const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
 
 export class Engine {
   // files: {factory, options, info, wasm(), packed()}. packed() gives the saved machine, compressed or not.

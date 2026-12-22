@@ -7,16 +7,24 @@ page and the code agree.
 
 | File | Knows about |
 |---|---|
+| `frame.html`, `frame.mjs` | The page that a course puts in an `iframe`. It starts the worker, saves files and passes requests on. See "The frame" |
+| `sw.js` | Keeps files in the browser, so that the next visit needs no network |
+| `download.mjs` | Fetches one file, with time limits and new tries |
 | `worker.mjs` | The address of the runtime's files. It passes requests to the engine, one at a time, and `stop` at once. |
 | `engine.mjs` | Programs, source lines and registers. Not the emulator. |
 | `vm.mjs` | TinyEMU and the saved machine. See "Another emulator". |
 
 ## Messages
 
-A page starts `worker.mjs` as a module worker and sends `{id, name, data}`. The
-worker answers `{id, reply}` or `{id, error}`, where `error` is a text. While the
-machine loads it also sends `{id, part}`, from 0 to 1. The first request starts
-the machine if `start` was not sent.
+This is between the frame and `worker.mjs`. A course uses "The frame" below.
+
+The frame starts `worker.mjs` as a module worker. When its modules are there it sends
+`{event: 'ready'}`. A request is `{id, name, data}`. The worker answers `{id, reply}` or
+`{id, error}`, where `error` is a text. A `code` beside it is `network`, with the `path`
+of the file that did not come and `wrong: true` when something else came in its place, or `crash`: the machine itself broke, and only a new
+worker helps. While the machine loads the worker also sends `{id, part}`, from 0 to 1,
+and `{event: 'network', state, path}` when a file is late. The first request starts the
+machine if `start` was not sent.
 
 Requests wait for the one before them. `stop` does not wait, and `interrupt` does not
 when it ends a request (below).
@@ -137,7 +145,65 @@ That version is not released, so a detail can still change. The differences:
 | `interrupt` during `run` | the reply has `interrupted: true` and a `status` | the reply has `end: {stopped: true}` |
 | `interrupt` during `check` | that set has `stop`, the rest `skip` | the same |
 | `force` in `interrupt` | `false` ends nothing | not there |
-| The event `network` and its codes | in the frame | not there yet: they belong in the frame |
+| `run` with a `script` | runs it | the code `bad-request` |
+| `tinycc` in `hello` | how to call TinyCC | not there |
+| `memory` in `status` | how much the machine uses | always `null` |
+| `missing` files after the start | a program can need a file that is not there | cannot happen: `start` gets every file |
+| `usage.others` | versions of every runtime on the site | versions of this runtime |
+
+## The frame
+
+A course embeds `frame.html` of the version it uses. The frame tells the course
+`{type: 'runtime-frame-ready', version}`. The course sends `{type: 'connect'}` with one end
+of a `MessageChannel`. After that it sends `{id, cmd, args}` and gets
+`{id, ok: true, result}` or `{id, ok: false, code, error, detail}`. `error` is a sentence
+for the learner. Course and frame must have the same origin.
+
+| Command | What it does |
+|---|---|
+| `hello` | `runtime`, `version`, `saved`, `kept`, `storage`, `keep`, `sets` and `features` |
+| `start` | Starts the machine. Sends `{id, progress: [n, 100]}`. Gives `saved`, `kept`, `storage`, `status`, `checked` and `times` |
+| `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
+| `stop` | Ends the machine, or a start that is not done. The program is gone, and saved files stay. A request that ran, `start` too, fails with `Stopped`. To end only what runs, use `interrupt` |
+| `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
+| `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
+
+`features` is `assembly`, `console`, `interrupt` and `network`. **Look there before using a
+command,** and ignore fields that you do not know: a later version can have more of both.
+
+`start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
+It checks each file against `offline-manifest.json`: a kept or saved one before the start, and
+one from the network when it comes. A wrong one is fetched once more, past the browser's cache.
+If the manifest does not come, the start goes on, and only a web page in place of a file is
+noticed. Nothing checks the frame's own three files, `frame.html`, `frame.mjs` and `download.mjs`,
+before they run.
+
+When the browser refuses storage or has no service worker, as some settings and private windows
+do, `start` works from the network and nothing is kept. `storage: false` says that the browser
+refuses it.
+
+| Code | Meaning |
+|---|---|
+| `network` | a file did not come, after several tries, or twice something else came in its place, such as the sign-in page of a Wi-Fi network. Try again |
+| `offline-missing` | the same, and the device says it is offline |
+| `damaged` | a saved file has other bytes. Save again to repair it |
+| `withdrawn` | this version may not be used any more |
+| `crash` | the machine broke. `start` makes a new one |
+| `not-started` | no `start` yet, or the machine has ended |
+| `bad-request`, `bad-version`, `unknown` | the page asked for something that is not there |
+| `needs-user-action`, `not-hosted`, `no-storage`, `quota`, `removed` | why nothing was saved, or not everything. `no-storage`: the browser lets this page save nothing. The last two are in the result of `save`: the device is full, or the copy was removed meanwhile |
+| `failed` | the text says why. A request that the engine refused has this code |
+
+**None of these is a build error.** A program that does not assemble gives `ok: true`, with
+`ok: false` in the `result`.
+
+Two events come without an `id`: `{event: 'network', state, path}`, where `state` is
+`waiting` when nothing came for 5 seconds or a try failed, and later `ok`; and
+`{event: 'crash', code, error, detail}` when a start failed or the machine ended by itself.
+
+A first visit does not fetch the notices before the first build. The worker holds the
+files until nothing has run for 3 seconds. Then it keeps every notice and licence, and
+only then any other file.
 
 ## A state
 
@@ -188,6 +254,19 @@ program asked to exit, or `null` if it never did; `changed` is how many changes 
 instructions. Use this limit to check a learner's program. It gives the same answer on a
 slow phone as on a quick computer, and an endless loop ends at once. `{timeout: true}` is
 then only for a program that waits for something else.
+
+Changing a register while the program is paused is allowed, and lessons may use it.
+
+## What can come later
+
+Later chapters need more than this version has. These additions will not break a page
+that works today. None of them is built yet.
+
+| Need | Addition | In `features` |
+|---|---|---|
+| Read memory | a request `read` with `address` and `length`, while a program is paused. It gives `bytes`, and says when the address is not there | `memory` |
+| More than one source file | `files`, a list of `{name, text}`, in `build` in place of `source`. `source` keeps working | `files` |
+| | `file` beside each `line`: in `messages`, `code`, `crash` and a state. With `source` alone it is not there | `files` |
 
 ## Limits
 
