@@ -3,20 +3,20 @@
   "runtime": [
     {
       "file": "worker.mjs",
-      "size": 2360,
-      "sha256": "1b4da49fe91e31fb64270bfe501b15e69777f4d44f0dbe7da60d049418f6a8c1",
+      "size": 2470,
+      "sha256": "695d904e338321f4ba47dccd3f677169e28871b60541155c3c71fb4b910a85b5",
       "from": "git"
     },
     {
       "file": "engine.mjs",
-      "size": 12238,
-      "sha256": "bfcdaf45d08857478e87051cd5c439aa7efef344a0a40e5368be55bae31d0e73",
+      "size": 24054,
+      "sha256": "77bb5559bd19b4427bc2efc6d36df78de5050c2d6ca49db513c8bb8bea254d35",
       "from": "git"
     },
     {
       "file": "vm.mjs",
-      "size": 10367,
-      "sha256": "34f169cbb8b03ba361e8807cd4c29a85408f01bb25e90f08fdc50bd2214aaf8e",
+      "size": 11835,
+      "sha256": "e983d48dd5bc89dcaecc75f5555dcf49c4716070ab63e8622194c543ee0e1985",
       "from": "git"
     },
     {
@@ -34,13 +34,13 @@
     {
       "file": "machine.json",
       "size": 291,
-      "sha256": "b92357434daff1144354e7fbe6b40fb8371ccbfe78525ee3c7a0721aeb9dbd0c",
+      "sha256": "c765d6a9e35a82a2ecfb9488786c665e6af17ed5f713d86014d2a287ab3f441b",
       "from": "build"
     },
     {
       "file": "machine.gz",
-      "size": 3220929,
-      "sha256": "eccdd0df3797f9792d4ff0fd35b1429caf0b791df356d4dcee36937ef27eac1d",
+      "size": 3219391,
+      "sha256": "680c1533a588ba0b868445540ce4a49096d2f24905de1b1d495774fcd92d98fc",
       "from": "build"
     }
   ],
