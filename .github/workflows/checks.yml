@@ -45,6 +45,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             emscripten gcc-riscv64-linux-gnu qemu-user fakeroot cpio bc bison flex
+      # The publishers' servers are sometimes down. Whatever comes out of this cache, the
+      # build checks each file against its SHA-256 in sources.json and fetches a wrong one again.
+      - name: Keep the source archives between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: downloads
+          key: sources-${{ hashFiles('runtime/sources.json') }}
+          restore-keys: sources-
       - name: Build the runtime from source
         # Ubuntu can offer a newer compiler any day. That must not block other work, so
         # here the build only warns. Without this setting it stops, as a release must.
