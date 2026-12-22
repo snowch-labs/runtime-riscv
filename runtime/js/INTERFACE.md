@@ -36,18 +36,25 @@ Requests wait for the one before them. `stop` does not wait.
 `messages` is a list of `line`, `kind` and `text`, in the assembler's or linker's
 own words.
 
-`run`, `step` and `trials` need a program that was built. After a failed build
-they answer with an error.
+`run`, `step` and `trials` need a program that was built. After a failed or
+stopped build they answer with an error, and the page must ask for a new build.
 
 ## Time and Stop
 
 `limit` counts real time from the program's first instruction, over the whole
 run. Getting the machine ready again after a program was cut off takes longer:
-the reply can come up to about a second after the limit.
+the reply can come up to about a second after the limit, and later on a busy
+computer. A `limit` that is not a number, or is negative or endless, counts as not
+given: there is always a limit.
+
+After a crash, `run` runs the program again step by step to find the line. That is
+outside the limit. With a limit of 5 seconds a reply came after 5.9. `stop` ends the
+search too.
 
 `stop` ends the request that is running, whatever it is. That request then gives
 its own reply, in which `end` is `{stopped: true}` (for `build`, `stage` is
-`stopped`). The built program is kept, so `run` and `step` work again at once.
+`stopped`). The built program is kept, so `run` and `step` work again at once. After a
+stopped `build` there is no program, because the old one is not what was asked for.
 Requests behind it still run. If nothing was running, `stopped` is false.
 
 Programs cannot read typed input yet. When they can, the time a program waits for

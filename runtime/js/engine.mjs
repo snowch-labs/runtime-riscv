@@ -6,6 +6,8 @@ import {VM, REG, Stopped} from './vm.mjs';
 const EXIT_CALLS = [93n, 94n];      // exit and exit_group
 const MAX_SOURCE = 48 * 1024;
 const now = () => performance.now();
+// A limit in milliseconds. Anything unusable (not a number, endless, negative) counts as not given.
+const usable = (limit, normal) => Number.isFinite(limit) && limit >= 0 ? limit : normal;
 const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
 
 export class Engine {
@@ -40,10 +42,11 @@ export class Engine {
   }
 
   // Do one request so that stop() can end it. The program that was running is lost, so
-  // the machine is restored and the learner's program is built again.
-  async work(job, ended) {
+  // the machine is restored and the learner's program is built again. After a stopped
+  // build there is no program: the old one is not what the learner asked for.
+  async work(job, ended, {keep = true} = {}) {
     if (this.working) return job();                    // part of a request that is already here
-    const {built} = this;
+    const built = keep ? this.built : null;
     this.working = this.busy = true; this.vm.halt = false;
     try { return await job(); }
     catch (error) {
@@ -57,7 +60,7 @@ export class Engine {
   // The answer is known. "stop" has nothing left to end while the machine gets ready again.
   async finish(built) { this.busy = false; await this.recover(built); }
   async recover(built = this.built) { await this.restore(); if (built) await this.build(built); }
-  needsProgram() { if (!this.built) throw Error('Build a program first. The last build failed, or there was none.'); }
+  needsProgram() { if (!this.built) throw Error('Build a program first. The last build failed or was stopped, or there was none.'); }
 
   // Go back to the saved machine. Also used when a program will not stop.
   async restore() {
@@ -69,13 +72,13 @@ export class Engine {
   }
 
   async build({source}) {
-    return this.work(() => this.doBuild(source), () => ({ok: false, stage: 'stopped', messages: [], out: ''}));
+    return this.work(() => this.doBuild(source), () => ({ok: false, stage: 'stopped', messages: [], out: ''}), {keep: false});
   }
   async doBuild(source) {
+    this.built = null;
     if (new TextEncoder().encode(source).length > MAX_SOURCE) return {ok: false, stage: 'size', messages: [], out: ''};
     const begin = now();
     try { await this.vm.abandon(); } catch { await this.restore(); }
-    this.built = null;
     try {
       await this.vm.write('program.s', source.endsWith('\n') ? source : source + '\n');
       const as = await this.vm.run('as -g -march=rv64g -mabi=lp64d -mno-relax -o program.o program.s');
@@ -110,10 +113,10 @@ export class Engine {
   }
 
   // Run to the end. Registers are read when the program asks to exit.
-  async run({limit = 5000} = {}) {
+  async run({limit} = {}) {
     this.needsProgram();
     this.last = null;
-    return this.work(() => this.doRun(limit), () => this.ended({exited: false}));
+    return this.work(() => this.doRun(usable(limit, 5000)), () => this.ended({exited: false}));
   }
   // What the page gets when "stop" ended a program.
   ended(extra) { this.vm.live = false; return this.state({...extra, end: {stopped: true}}); }
@@ -153,8 +156,8 @@ export class Engine {
   }
 
   // Run a finished RV64 Linux program (the bytes of an ELF file) and give its output. The comparison with QEMU uses it.
-  async exec({file, limit = 5000}) {
-    return this.work(() => this.doExec(file, limit), () => ({out: this.vm.text(), end: {stopped: true}}));
+  async exec({file, limit}) {
+    return this.work(() => this.doExec(file, usable(limit, 5000)), () => ({out: this.vm.text(), end: {stopped: true}}));
   }
   async doExec(file, limit) {
     try { await this.vm.abandon(); } catch { await this.restore(); }
@@ -187,10 +190,10 @@ export class Engine {
   //   change: {register, from, to}. Each time that register becomes "from", put
   //          "to" there. {any: true, from, to}: only the first time any register does.
   // The caller compares the registers at the exit request with what they should be.
-  async trials({trials, limit = 3000, maxSteps = 300000}) {
+  async trials({trials, limit, maxSteps = 300000}) {
     this.needsProgram();
     const results = [];
-    return this.work(() => this.doTrials(results, trials, limit, maxSteps),
+    return this.work(() => this.doTrials(results, trials, usable(limit, 3000), maxSteps),
       () => [...results, {regs: null, changed: 0, steps: 0, out: this.vm.text(), end: {stopped: true}}]);
   }
   async doTrials(results, trials, limit, maxSteps) {

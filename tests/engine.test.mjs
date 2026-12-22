@@ -124,6 +124,8 @@ test('stop ends each other request, and says so when there is none', async () =>
   assert.deepEqual([step.live, step.end], [false, {stopped: true}]);
   const stopped = await soon(machine.build({source: wrap(...Array(3000).fill('addi t0, t0, 1'))}), 5);
   assert.deepEqual([stopped.ok, stopped.stage], [false, 'stopped']);
+  // The program from before must not run in its place.
+  await assert.rejects(machine.run(), /Build a program first.*stopped/);
   assert.deepEqual(machine.stop(), {stopped: false});
 });
 test('time jumps over a sleep, and rdtime works but rdcycle does not', async () => {
@@ -133,12 +135,30 @@ test('time jumps over a sleep, and rdtime works but rdcycle does not', async () 
   assert.ok(slept.regs[9] >= 100_000_000n && slept.regs[9] < 110_000_000n, String(slept.regs[9]));   // 10 MHz
   for (const name of ['rdcycle', 'rdinstret']) { await build(wrap(name + ' s0')); assert.deepEqual((await machine.run({limit: 2000})).end, {signal: 4}, name); }
 });
+test('an unusable limit counts as not given', async () => {
+  await build(wrap(...ENDLESS.getpid));
+  for (const limit of [NaN, Infinity, -1, 'soon']) {
+    const rescue = setTimeout(() => machine.stop(), 5000 + TOLERANCE), begin = performance.now();
+    const done = await machine.run({limit}), took = performance.now() - begin;
+    clearTimeout(rescue);
+    assert.deepEqual(done.end, {timeout: true}, String(limit));
+    assert.ok(took >= 5000, `${limit}: ${Math.round(took)} ms`);
+  }
+  const rescue = setTimeout(() => machine.stop(), 3000 + TOLERANCE);
+  const [trial] = await machine.trials({trials: [{}], limit: NaN, maxSteps: 1e9});
+  clearTimeout(rescue);
+  assert.deepEqual(trial.end, {timeout: true});
+});
 test('finds the exit after many system calls', async () => {
   await build(wrap(...Array(200).fill(PID).flat(), 'li s1, 5'));
   const done = await machine.run({limit: 5000});
   assert.deepEqual([done.end, done.exited, done.regs[9]], [{status: 0}, true, 5n]);
 });
 test('asks for a build when there is no program', async () => {
+  await build(wrap('li t0, 8'));
+  assert.equal((await machine.build({source: ' '.repeat(50000)})).stage, 'size');
+  await assert.rejects(machine.run(), /Build a program first/);
+  await build(wrap('li t0, 8'));
   await machine.build({source: 'adi\n'});
   for (const request of [() => machine.run(), () => machine.step(), () => machine.trials({trials: [{}]})]) await assert.rejects(request, /Build a program first/);
 });
