@@ -5,21 +5,36 @@
 #   runtime/build.sh            every step
 #   runtime/build.sh STEP...    only these: fetch unpack firmware emulator headers
 #                               musl kernel busybox binutils agent image snapshot
+#   runtime/build.sh where      print the folders it would use, and do nothing
 #
 # Needs: Emscripten, a riscv64-linux-gnu GCC, node, fakeroot, cpio, bc, bison, flex.
 # runtime/tools/versions.txt records the versions used.
 set -euo pipefail
-HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(dirname "$HERE")
+HERE=$(cd "$(dirname "$0")" && pwd -P); ROOT=$(dirname "$HERE")
 B=${BUILD:-$ROOT/build}; D=${DOWNLOADS:-$ROOT/downloads}; OUT=${OUT:-$ROOT/out/runtime}
 J=${JOBS:-$(nproc)}; X=riscv64-linux-gnu; RAM_MB=${RAM_MB:-32}
 export SOURCE_DATE_EPOCH=1704067200 LC_ALL=C TZ=UTC
 export KBUILD_BUILD_TIMESTAMP='Mon Jan  1 00:00:00 UTC 2024' KBUILD_BUILD_USER=build KBUILD_BUILD_HOST=riscv-proto KBUILD_BUILD_VERSION=1
-mkdir -p "$B" "$D" "$OUT" "$B/bin"
+# Plain paths only: no "..", no links. The kernel's makefile resolves its own
+# folder, so the mapping below misses any other spelling and the bytes change.
+plain() { mkdir -p "$1"; (cd "$1" && pwd -P); }
+B=$(plain "$B"); D=$(plain "$D"); OUT=$(plain "$OUT")
+case $B in *[!A-Za-z0-9/._+~@-]*) echo "the build folder's path has a character that make or GCC cannot take: $B" >&2; exit 1;; esac
+mkdir -p "$B/bin"
 MUSL=$B/musl; MCC=$MUSL/bin/musl-gcc
 MAP="-ffile-prefix-map=$B=/build"
 
 field() { node -p "JSON.parse(require('fs').readFileSync('$HERE/sources.json')).sources.find(s=>s.name==='$1').$2"; }
 run() { local log="$B/$1.log"; shift; "$@" >"$log" 2>&1 || { tail -30 "$log" >&2; echo "failed: $*; see $log" >&2; exit 1; }; }
+
+# No file may name the folder it was built in. In a folder called /build there is nothing to tell apart.
+no_paths() {
+  local f real=$B/; [ "$B" != /build ] || real=$HERE/
+  for f; do
+    if grep -qaF -e "$real" -e "$HERE/" "$f"; then echo "$f names the build folder" >&2; exit 1; fi
+  done
+}
+where() { printf 'build %s\ndownloads %s\nout %s\n' "$B" "$D" "$OUT"; }
 
 fetch() {
   for n in tinyemu linux busybox binutils musl; do
@@ -59,6 +74,8 @@ kernel() {
   local o=$B/kernel; mkdir -p "$o"
   run kernel-config make -C "$B/src-linux" ARCH=riscv CROSS_COMPILE=$X- O="$o" KCONFIG_ALLCONFIG="$HERE/guest/kernel.config" allnoconfig
   run kernel make -C "$B/src-linux" ARCH=riscv CROSS_COMPILE=$X- O="$o" KCFLAGS="$MAP" -j"$J" Image
+  # The mapping must have worked, or the kernel holds other names and other bytes.
+  grep -qaF /build/src-linux/init/main.c "$o/arch/riscv/boot/Image" || { echo "the path mapping missed the kernel: $MAP" >&2; exit 1; }
   cp "$o/arch/riscv/boot/Image" "$B/bin/Image"; cp "$o/.config" "$B/bin/kernel.config.full"
 }
 busybox() {
@@ -90,6 +107,7 @@ agent() {
   $X-strip "$B/bin/init"
 }
 image() {
+  no_paths "$B/fw.bin" "$B"/bin/{Image,init,busybox,as,ld,objdump} "$OUT"/rvemu.{mjs,wasm}
   local r=$B/root; rm -rf "$r"; mkdir -p "$r"/{bin,sbin,dev,proc,sys,tmp,root,work,usr/bin,etc}
   cp "$B/bin/init" "$r/init"; cp "$B/bin/busybox" "$r/bin/"; cp "$B"/bin/{as,ld,objdump} "$r/usr/bin/"
   for a in $(sed -n 's/^CONFIG_\([A-Z]*\)=y$/\1/p' "$HERE/guest/busybox.config" | tr A-Z a-z); do
@@ -101,4 +119,7 @@ image() {
 snapshot() { node "$HERE/tools/mksnap.mjs" "$B/fw.bin" "$B/bin/Image" "$B/bin/initramfs.cpio" "$OUT" "$RAM_MB"; }
 
 steps=("$@"); [ $# -gt 0 ] || steps=(fetch unpack firmware emulator headers musl kernel busybox binutils agent image snapshot)
-for s in "${steps[@]}"; do echo "== $s"; "$s"; done
+if [ "${steps[*]}" = where ]; then where; exit; fi
+for s in "${steps[@]}"; do
+  echo "== $s"; "$s"
+done

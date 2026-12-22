@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import {fileURLToPath} from 'node:url';
 const root = new URL('..', import.meta.url), at = name => new URL(name, root);
 const files = execFileSync('git', ['ls-files', '-z'], {cwd: root}).toString().split('\0').filter(Boolean);
 const {sources} = JSON.parse(fs.readFileSync(at('runtime/sources.json')));
@@ -38,6 +40,15 @@ test('every source is a required release asset', () => {
 test('the listed licence texts are the ones here', () => {
   assert.deepEqual(assets.licences.map(row => place(row.file)).sort(), files.filter(name => name.startsWith('licences/') || name === 'LICENSE').sort());
   for (const row of assets.licences) assert.equal(createHash('sha256').update(fs.readFileSync(at(place(row.file)))).digest('hex'), row.sha256, row.file);
+});
+test('the build uses plain paths, however the folder is given', () => {
+  const temp = fs.realpathSync(fs.mkdtempSync(os.tmpdir() + '/plain-'));
+  try {
+    fs.mkdirSync(temp + '/a'); fs.symlinkSync(temp + '/a', temp + '/link');
+    const where = BUILD => execFileSync('bash', [fileURLToPath(at('runtime/build.sh')), 'where'], {stdio: 'pipe', env: {...process.env, BUILD, DOWNLOADS: temp + '/d', OUT: temp + '/o'}}).toString();
+    for (const given of ['/a', '/a/../a', '/link', '/./a/']) assert.match(where(temp + given), new RegExp(`^build ${temp}/a\n`), given);
+    assert.throws(() => where(temp + '/with space'));
+  } finally { fs.rmSync(temp, {recursive: true}); }
 });
 test('the workflow pins its actions and asks only to read', () => {
   const text = fs.readFileSync(at('.github/workflows/checks.yml'), 'utf8');
