@@ -30,7 +30,9 @@ function serve(root) {
   const server = http.createServer((req, res) => {
     if (!state.online) return req.socket.destroy();
     const name = decodeURIComponent(new URL(req.url, 'http://local').pathname), file = path.basename(name);
-    state.log.push(name.slice(site.folder.length + site.version.length + 2));
+    // The names in this version's folder. Chrome also asks for /favicon.ico, which is not ours.
+    const inside = `/${site.folder}${site.version}/`;
+    if (name !== '/favicon.ico') state.log.push(name.startsWith(inside) ? name.slice(inside.length) : name);
     let body;
     if (name === `/${site.folder}status.json`) {
       const entry = state.status === 'withdrawn' ? {state: 'suspended', withdrawn: true, notice: 'Withdrawn in a test.'} : {state: 'hosted'};
@@ -122,7 +124,7 @@ const steps = {
     const parts = await page.evaluate(() => steps);
     assert.ok(parts.length > 1 && parts.at(-1)[0] === 100, JSON.stringify(parts));
     // Nothing but the machine's own files was asked for up to here.
-    assert.deepEqual([...new Set(state.log)].filter(name => ![...START, 'frame.html', 'frame.mjs', 'sw.js', 'favicon.ico'].includes(name)), []);
+    assert.deepEqual([...new Set(state.log)].filter(name => ![...START, 'frame.html', 'frame.mjs', 'sw.js'].includes(name)), []);
     assert.deepEqual(await page.evaluate(() => caches.keys()), []);
     await settled(manifest.files.length - 1);           // all but sw.js, which only a save keeps
     const order = await page.evaluate(async () => (await (await caches.open((await caches.keys())[0])).keys()).map(r => r.url));
