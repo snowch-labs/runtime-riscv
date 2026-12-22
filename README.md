@@ -34,7 +34,7 @@ Apache-2.0 with the LLVM exception, and public domain). The licence texts are in
 | `runtime/tools/` | Saves the machine, collects and checks sources, lists release files |
 | `release/assets.json` | Every file a release must carry |
 | `release/site.json` | The version, and where it is served |
-| `tests/` | The engine's tests, the comparison with QEMU, and checks of this repository |
+| `tests/` | The tests of the engine and of the frame, a check in a browser, the comparison with QEMU, and checks of this repository |
 
 No binary and no third-party archive is in git. They are release files.
 
@@ -62,9 +62,15 @@ runtime/tools/collect-source.sh          # gather the source files and licence t
 ## Test
 
 ```sh
-node --test tests/tree.test.mjs tests/engine.test.mjs
+node --test tests/tree.test.mjs tests/engine.test.mjs tests/frame.test.mjs
 node tests/qemu/compare.mjs
+npm ci --prefix tests/browser                                  # once
+CHROMIUM=/usr/bin/google-chrome node tests/browser/check.mjs
 ```
+
+The browser check makes a version folder from the built files and uses it as a course
+does: a first visit, a visit from kept files, one with no network, typed input, Stop, a
+damaged copy, a withdrawn version, and files that are missing or do not come.
 
 ## The comparison with QEMU
 
@@ -130,6 +136,8 @@ Where our own code comes from:
 
 - The boot loader, the helper program, the browser front end, the page code, the
   build scripts and the tests were written for this repository.
+- `frame.html`, `frame.mjs`, `sw.js`, `download.mjs` and `tests/frame.test.mjs` began as
+  files of `snowch-labs/runtime-linux`, which is MIT too. Each one says so.
 - The patches to TinyEMU were written for this repository too. They change
   TinyEMU's files and keep its MIT licence.
 - The random numbers in `tests/qemu/groups.mjs` come from "mulberry32", a small

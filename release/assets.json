@@ -2,9 +2,27 @@
   "comment": "The files a release must carry. None of the source or built files is in git. Written by runtime/tools/assets.mjs.",
   "runtime": [
     {
+      "file": "frame.mjs",
+      "size": 35359,
+      "sha256": "0445e14d8c34bc9ee7a0b9e9c67ea8168313955a1af11cbc97566ac34321460d",
+      "from": "git"
+    },
+    {
+      "file": "download.mjs",
+      "size": 4883,
+      "sha256": "dc129401b42c90393dfff923f3c96d7cb8203fe24815f7cc13c3b66e0672f0af",
+      "from": "git"
+    },
+    {
+      "file": "sw.js",
+      "size": 11948,
+      "sha256": "98616b11264aee1b6e2abcfa3a6317b6d529c494f62619ce27949c217dda93a1",
+      "from": "git"
+    },
+    {
       "file": "worker.mjs",
-      "size": 2470,
-      "sha256": "695d904e338321f4ba47dccd3f677169e28871b60541155c3c71fb4b910a85b5",
+      "size": 3282,
+      "sha256": "c6df2772ad57cd76c8a9d460a1f802cb8c1fb035c86b704922abbf115eb899c5",
       "from": "git"
     },
     {
@@ -213,6 +231,10 @@
     }
   ],
   "made": [
+    {
+      "file": "frame.html",
+      "required": true
+    },
     {
       "file": "riscv-runtime-source.tar.gz",
       "required": true

@@ -21,10 +21,12 @@ jobs:
           node-version: '22'
       - name: Check what is in git and that the lists agree
         run: node --test tests/tree.test.mjs
+      - name: Test the frame and the offline worker
+        run: node --test tests/frame.test.mjs
       - name: Check that the scripts parse
         run: |
           set -euo pipefail
-          for file in $(git ls-files '*.mjs'); do node --check "$file"; done
+          for file in $(git ls-files '*.mjs' '*.js'); do node --check "$file"; done
           for file in $(git ls-files '*.sh'); do bash -n "$file"; done
 
   # Builds the runtime from source, then runs the same programs on it and on
@@ -61,6 +63,12 @@ jobs:
         run: runtime/build.sh
       - name: Test the engine
         run: node --test tests/engine.test.mjs
+      - name: Try it in a browser, with and without a network
+        # The runner's own Chrome. npm ci takes only the exact Playwright in the lock file.
+        run: |
+          set -euo pipefail
+          npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+          CHROMIUM="$(command -v google-chrome)" node tests/browser/check.mjs
       - name: Compare every register with QEMU
         run: node tests/qemu/compare.mjs
       - name: Say whether the files are the ones listed in release/assets.json
