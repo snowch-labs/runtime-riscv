@@ -32,12 +32,13 @@
       ],
       "signature": {
         "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.sign",
-        "key": "https://www.kernel.org/category/signatures.html",
+        "key": "https://www.kernel.org/.well-known/openpgpkey/hu/e3n9xnm94c5apezqnj1pmrfuaoyfm8cf",
         "fingerprint": "647F28654894E3BD457199BE38DBBDC86092693E",
-        "signer": "the stable kernel maintainer"
+        "signer": "the stable kernel maintainer",
+        "fingerprintFrom": "https://www.kernel.org/category/signatures.html"
       },
-      "verified": "checksum",
-      "confirmed": "Matches kernel.org's sha256sums.asc, read over HTTPS. The signature was not verified: the key is on www.kernel.org, which the build network blocks.",
+      "verified": "signature",
+      "confirmed": "Signature by the stable kernel maintainer is good, checked on the unpacked .tar. The key came from kernel.org's Web Key Directory, and its fingerprint is the one kernel.org publishes. kernel.org's sha256sums.asc matches too.",
       "checksums": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc"
     },
     {
