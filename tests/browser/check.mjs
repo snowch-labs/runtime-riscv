@@ -40,6 +40,9 @@ function serve(root) {
     } else {
       const bad = state.bad[file]?.shift();
       if (bad === 'silent') return state.held.push(res);
+      // As a Wi-Fi network's sign-in page: status 200, but not the file. Or the first half of it.
+      if (bad === 'page') return res.writeHead(200, {'Content-Type': 'text/html', 'Cache-Control': 'max-age=600'}).end('<!doctype html><title>Sign in</title>');
+      if (bad === 'half') { const all = fs.readFileSync(path.join(root, name)); return res.writeHead(200, {'Content-Type': TYPES[path.extname(name)] ?? 'application/octet-stream', 'Cache-Control': 'max-age=600'}).end(all.subarray(0, all.length >> 1)); }
       if (bad) return res.writeHead(bad).end();
       const at = path.join(root, name);
       if (!at.startsWith(root + path.sep) || !fs.existsSync(at) || !fs.statSync(at).isFile()) return res.writeHead(404).end();
@@ -218,6 +221,38 @@ const steps = {
     state.bad['machine.gz'] = ['silent', 503];
     await ask('start'); await works();
     assert.deepEqual((await events()).map(e => [e.event, e.state, e.path]), [['network', 'waiting', 'machine.gz'], ['network', 'ok', 'machine.gz']]);
+  },
+  async 'something else in place of a file'() {
+    for (const name of ['engine.mjs', 'rvemu.mjs', 'machine.json', 'rvemu.wasm', 'machine.gz']) for (const bad of name.endsWith('.mjs') ? ['page'] : ['page', 'half']) {
+      // Once: it is fetched again, and nothing else shows. Twice: the network is to blame, and nothing wrong is kept.
+      await fresh(); await visit();
+      state.bad[name] = [bad];
+      await ask('start'); await works();
+      assert.deepEqual((await events()).filter(e => e.event === 'crash'), [], name);
+      await fresh(); await visit();
+      state.bad[name] = [bad, bad];
+      const reply = await raw('start');
+      assert.deepEqual([name, reply.code, reply.detail?.missing], [name, 'network', [name]], JSON.stringify(reply));
+      assert.match(reply.error, /sign-in page/);
+      await ask('start'); await works();
+    }
+  },
+  async 'Stop during a start, and a new start'() {
+    for (const name of ['vm.mjs', 'machine.gz']) {
+      await fresh(); await visit();
+      state.bad[name] = ['silent'];
+      await page.evaluate(() => { window.early = ask('start'); });
+      while (state.bad[name].length) await page.waitForTimeout(50);
+      const began = Date.now();
+      assert.deepEqual(await ask('stop'), {stopped: true});
+      const reply = await page.evaluate(() => early);
+      assert.deepEqual([reply.ok, reply.error], [false, 'Stopped']);
+      assert.ok(Date.now() - began < 2000);
+      assert.deepEqual(await ask('stop'), {stopped: false});
+      assert.equal((await raw('run')).code, 'not-started');
+      await ask('start'); await works();
+      assert.deepEqual((await events()).filter(e => e.event === 'crash'), []);
+    }
   },
   async 'no network at the start'() {
     await fresh(); await visit();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Runs the machine away from the page, so the page stays quick. One request at a
 // time, except "stop" and some interrupts, which do not wait for the others.
-import {Engine} from './engine.mjs';
+import {Engine, hash} from './engine.mjs';
 import {download, network} from './download.mjs';
 
 // The requests a page may make. INTERFACE.md describes them.
@@ -15,9 +15,16 @@ async function load(file, limit = 30000) {
   let timer;
   const late = new Promise((_, no) => { timer = setTimeout(no, limit, TypeError('no data')); });
   try { return await Promise.race([import(url), late]); }
-  catch (error) { throw error instanceof TypeError ? Object.assign(Error(`${url} ${error.message}`), {network: true, url}) : error; }
+  // A SyntaxError: the file was cut off, or is something else.
+  catch (error) { throw error instanceof TypeError || error instanceof SyntaxError ? Object.assign(Error(`${url} ${error.message}`), {network: true, wrong: error instanceof SyntaxError, url}) : error; }
   finally { clearTimeout(timer); }
 }
+
+// Whether bytes that came are the file. "network" is the answer when they are not: a sign-in
+// page, or half a file, says nothing about the machine. machine.json knows the others' SHA-256.
+const parse = buffer => { try { return JSON.parse(new TextDecoder().decode(buffer)); } catch { return null; } };
+const isInfo = buffer => { const info = parse(buffer); return [info?.emulator, info?.sha256, info?.downloadSha256].every(text => /^[0-9a-f]{64}$/.test(text)); };
+const matches = (...names) => async (buffer, info) => !globalThis.crypto?.subtle || names.map(name => info[name]).includes(await hash(buffer));
 
 // tell: {part(from 0 to 1), network({state, path})}
 export async function handle(name, data, tell = {}) {
@@ -25,12 +32,14 @@ export async function handle(name, data, tell = {}) {
   if (name === 'start') {
     starting ??= (async () => {
       const late = network(event => tell.network?.(event));
-      const get = async (file, onProgress) => new Uint8Array(
-        (await download(new URL(file, base).href, {onProgress, onState: late(file)})).buffer);
+      const get = async (file, check, onProgress) => new Uint8Array(
+        (await download(new URL(file, base).href, {check, onProgress, onState: late(file)})).buffer);
       const [{default: factory}, info] = await Promise.all([
-        load('rvemu.mjs'), get('machine.json').then(bytes => JSON.parse(new TextDecoder().decode(bytes)))]);
+        load('rvemu.mjs'), get('machine.json', isInfo).then(parse)]);
+      const is = (...names) => buffer => matches(...names)(buffer, info);
       const made = new Engine({factory, options: {locateFile: file => new URL(file, base).href}, info,
-        wasm: () => get('rvemu.wasm'), packed: () => get('machine.gz', size => tell.part?.(size / info.download))});
+        // A server may already have undone the compression.
+        wasm: () => get('rvemu.wasm', is('emulator')), packed: () => get('machine.gz', is('downloadSha256', 'sha256'), size => tell.part?.(size / info.download))});
       const times = await made.start();
       engine = made;
       return times;
@@ -47,7 +56,7 @@ export async function handle(name, data, tell = {}) {
 // not come. "crash": the machine itself broke, so only a new worker helps.
 export function failure(error) {
   const text = String(error?.message ?? error);
-  if (error?.network) return {error: text, code: 'network', path: error.url.slice(base.href.length)};
+  if (error?.network) return {error: text, code: 'network', path: error.url.slice(base.href.length), ...(error.wrong && {wrong: true})};
   if (error instanceof WebAssembly.RuntimeError) return {error: text, code: 'crash'};
   return {error: text};
 }

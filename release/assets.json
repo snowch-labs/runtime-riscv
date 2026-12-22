@@ -3,14 +3,14 @@
   "runtime": [
     {
       "file": "frame.mjs",
-      "size": 35359,
-      "sha256": "0445e14d8c34bc9ee7a0b9e9c67ea8168313955a1af11cbc97566ac34321460d",
+      "size": 36969,
+      "sha256": "32f4f7e5dd1ac80ce043af35065b96a9ab5237d05a6732ac180b6307bbb29a2b",
       "from": "git"
     },
     {
       "file": "download.mjs",
-      "size": 4883,
-      "sha256": "dc129401b42c90393dfff923f3c96d7cb8203fe24815f7cc13c3b66e0672f0af",
+      "size": 5847,
+      "sha256": "060252c04af48a6c1819f872309db2e3aad698cee7348832edee02f1f10ef3c3",
       "from": "git"
     },
     {
@@ -21,14 +21,14 @@
     },
     {
       "file": "worker.mjs",
-      "size": 3464,
-      "sha256": "0898dfe3626bbe4d36193047ff86fe03e846e31e0c605769d3dd3cbe0d42de24",
+      "size": 4407,
+      "sha256": "93e475bcc57b9315324d5c7491af8cf2730c5721951b25962185fae7f8e7e378",
       "from": "git"
     },
     {
       "file": "engine.mjs",
-      "size": 25371,
-      "sha256": "f313b6ffb7ed1bba08d6632af3862a3863677e8e40c337c2a456e8d9b95d8bcc",
+      "size": 25378,
+      "sha256": "d81959647803e89fd089152af2e624f9c51c838135c51836a9c149323166139b",
       "from": "git"
     },
     {

@@ -21,7 +21,7 @@ This is between the frame and `worker.mjs`. A course uses "The frame" below.
 The frame starts `worker.mjs` as a module worker. When its modules are there it sends
 `{event: 'ready'}`. A request is `{id, name, data}`. The worker answers `{id, reply}` or
 `{id, error}`, where `error` is a text. A `code` beside it is `network`, with the `path`
-of the file that did not come, or `crash`: the machine itself broke, and only a new
+of the file that did not come and `wrong: true` when something else came in its place, or `crash`: the machine itself broke, and only a new
 worker helps. While the machine loads the worker also sends `{id, part}`, from 0 to 1,
 and `{event: 'network', state, path}` when a file is late. The first request starts the
 machine if `start` was not sent.
@@ -164,7 +164,7 @@ for the learner. Course and frame must have the same origin.
 | `hello` | `runtime`, `version`, `saved`, `kept`, `keep`, `sets` and `features` |
 | `start` | Starts the machine. Sends `{id, progress: [n, 100]}`. Gives `saved`, `kept`, `status`, `checked` and `times` |
 | `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
-| `stop` | Ends the machine. The program is gone, and saved files stay. A request that ran fails with `Stopped`. To end only what runs, use `interrupt` |
+| `stop` | Ends the machine, or a start that is not done. The program is gone, and saved files stay. A request that ran, `start` too, fails with `Stopped`. To end only what runs, use `interrupt` |
 | `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
 | `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
 
@@ -176,7 +176,7 @@ It checks each kept or saved file first.
 
 | Code | Meaning |
 |---|---|
-| `network` | a file did not come, after several tries. Try again |
+| `network` | a file did not come, after several tries, or twice something else came in its place, such as the sign-in page of a Wi-Fi network. Try again |
 | `offline-missing` | the same, and the device says it is offline |
 | `damaged` | a saved file has other bytes. Save again to repair it |
 | `withdrawn` | this version may not be used any more |
