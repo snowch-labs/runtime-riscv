@@ -116,8 +116,23 @@ line. `err` is always empty: error messages are in `out`, in their place. A prog
 asks for more than the set gives has the state `wait`. After one that ran out of time,
 the rest are `skip`.
 
-These names, states and rules follow the frame of `runtime-linux` v0.2.0-rc.3, which was
-not released when this was written. Its `run` takes a shell script, and this one does not.
+### Beside `runtime-linux`
+
+The names, states and rules above are those of the frame of `runtime-linux` v0.2.0-rc.3.
+That version is not released, so a detail can still change. The differences:
+
+| | `runtime-linux` | Here |
+|---|---|---|
+| `run` | runs a shell script | runs the built program |
+| `open`, `check` | need `directory` and `program` | use the program from `build` |
+| Extra in an answer | nothing | `regs`, `exited` and `crash` when the program is over |
+| `output` | after 48 KB | after 64 KB |
+| `err` in `check` | error messages | always empty: they are in `out` |
+| Between two requests | a program that runs goes on, and its time counts | the program stands still |
+| `interrupt` during `run` | the reply has `interrupted: true` and a `status` | the reply has `end: {stopped: true}` |
+| `interrupt` during `check` | that set has `stop`, the rest `skip` | the same |
+| `force` in `interrupt` | `false` ends nothing | not there |
+| The event `network` and its codes | in the frame | not there yet: they belong in the frame |
 
 ## A state
 
