@@ -10,7 +10,9 @@ import {fileURLToPath} from 'node:url';
 const root = new URL('..', import.meta.url), at = name => new URL(name, root);
 const files = execFileSync('git', ['ls-files', '-z'], {cwd: root}).toString().split('\0').filter(Boolean);
 const {sources} = JSON.parse(fs.readFileSync(at('runtime/sources.json')));
-const assets = JSON.parse(fs.readFileSync(at('release/assets.json')));
+const {components, sources: own} = JSON.parse(fs.readFileSync(at('release/components.json')));
+// The name of a source file on the release: GitHub replaces a ~ by a dot.
+const asset = name => name.replaceAll('~', '.');
 
 // The MIT text of a release is this repository's own LICENSE.
 const place = name => name === 'MIT.txt' ? 'LICENSE' : 'licences/' + name;
@@ -31,16 +33,14 @@ test('every source has a publisher\'s address, a hash and a word on how it was c
     for (const text of s.licences) assert.ok(files.includes(place(text)), text);
   }
 });
-test('every source is a required release asset', () => {
+test('every source file belongs to a component, with its licence texts', () => {
+  const names = [...sources.map(s => asset(s.file)), ...Object.keys(own)];
+  assert.equal(new Set(names).size, names.length);
+  assert.deepEqual([...new Set(components.flatMap(c => c.source))].sort(), [...names].sort());
   for (const s of sources) {
-    const row = assets.source.find(item => item.file === s.file);
-    assert.deepEqual([row?.size, row?.sha256, row?.required], [s.size, s.sha256, true], s.file);
+    const notices = components.filter(c => c.source.includes(asset(s.file))).flatMap(c => c.notices);
+    for (const text of s.licences) assert.ok(notices.includes('licences/' + text), `${s.file}: ${text}`);
   }
-});
-test('the listed page files are the ones here', () => {
-  const rows = assets.runtime.filter(row => row.from === 'git');
-  assert.ok(rows.length);
-  for (const row of rows) assert.equal(createHash('sha256').update(fs.readFileSync(at('runtime/js/' + row.file))).digest('hex'), row.sha256, `${row.file}: run runtime/tools/assets.mjs`);
 });
 test('a broken download does not stay, and a wrong file is fetched again', () => {
   const temp = fs.mkdtempSync(os.tmpdir() + '/fetch-');
@@ -53,11 +53,15 @@ test('a broken download does not stay, and a wrong file is fetched again', () =>
     get(right, 'file://' + temp + '/there');
     assert.equal(fs.readFileSync(temp + '/file', 'utf8'), 'right');
     get(right, 'file://' + temp + '/gone');            // nothing to fetch any more
+    fs.rmSync(temp + '/file');
+    fs.writeFileSync(temp + '/other', 'other');         // the first address has another file: the second is tried
+    execFileSync('bash', [fileURLToPath(at('runtime/tools/fetch.sh')), temp + '/file', right, 'file://' + temp + '/other', 'file://' + temp + '/there'], {stdio: 'pipe'});
+    assert.equal(fs.readFileSync(temp + '/file', 'utf8'), 'right');
   } finally { fs.rmSync(temp, {recursive: true}); }
 });
-test('the listed licence texts are the ones here', () => {
-  assert.deepEqual(assets.licences.map(row => place(row.file)).sort(), files.filter(name => name.startsWith('licences/') || name === 'LICENSE').sort());
-  for (const row of assets.licences) assert.equal(createHash('sha256').update(fs.readFileSync(at(place(row.file)))).digest('hex'), row.sha256, row.file);
+test('every licence text belongs to a component', () => {
+  assert.deepEqual([...new Set(components.flatMap(c => c.notices))].map(name => place(name.slice('licences/'.length))).sort(),
+    files.filter(name => name.startsWith('licences/') || name === 'LICENSE').sort());
 });
 test('the pinned compiler and Emscripten are the ones whose source is published', () => {
   const pins = Object.fromEntries(fs.readFileSync(at('runtime/tools/versions.txt'), 'utf8').split('\n').filter(line => /^[^#]/.test(line)).map(line => line.split(' ')));
