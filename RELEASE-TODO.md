@@ -5,27 +5,29 @@ that does it.
 
 ## Files on the release
 
-- [ ] `inventory.json`
-- [ ] `SHA256SUMS` over every page file and source file. Today it covers the source folder only.
-- [ ] The offline archive, with `OFFLINE.md`
-- [ ] Build and relinking instructions as a readable file of their own
+- [x] `inventory.json`
+- [x] `SHA256SUMS` over every page file and source file
+- [x] The offline archive, with `OFFLINE.md`
+- [x] Build and relinking instructions as a readable file of their own
 - [x] Source for Emscripten's support code
 - [ ] An attestation for every file, made before anything is public
-- [ ] Check the file names. GitHub changes some characters in the names of release files, and Ubuntu's names have a `~`. The `.dsc` files and `SHA256SUMS` name the files as Ubuntu does.
+- [x] File names that GitHub keeps. A `~` becomes a dot, and `BUILD.md` says how to change it back.
 
 ## Files on the site
 
-- [ ] The notices page, static HTML
+- [x] The notices page, static HTML
 - [x] `frame.html` with its module, and `sw.js`, which keeps the notices before any other file
-- [ ] `offline-manifest.json` (core set), `status.json` and the list of versions. `tests/browser/stage.mjs` makes stand-ins.
-- [ ] The runtime is served from its own release. A course must not carry runtime files. State this in the README and in the shared contract.
-- [ ] A comment at the top of each module with the addresses of the notices and of the release
+- [x] `offline-manifest.json` (core set)
+- [ ] `status.json` and the list of versions
+- [ ] The runtime is served from its own release. A course must not carry runtime files. The README says so. The shared contract must say it too.
+- [x] A comment at the top of each module with the addresses of the notices and of the release
 - [x] The same addresses in a file inside the guest
 
 ## Records in the repository
 
-- [ ] `release/manifest.json`, `hosted.json`, `suspended.json`, `licences.json`, a component list and the list of known consumers
-- [ ] Lasting addresses for the files from Ubuntu, whose archive removes old versions. Launchpad keeps them.
+- [x] `licences.json` and a component list
+- [ ] `release/manifest.json`, `hosted.json`, `suspended.json` and the list of known consumers
+- [ ] Lasting addresses for the files from Ubuntu, whose archive removes old versions. Launchpad keeps them. `sources.json` has the addresses. Nobody has fetched a file from one yet.
 
 ## Workflows
 

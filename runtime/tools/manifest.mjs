@@ -28,7 +28,8 @@ cd runtime-riscv
 runtime/build.sh
 \`\`\`
 
-The files are then in \`out/runtime\`. The same tools give the same bytes. On the site, each \`.mjs\` file and
+The files are then in \`out/runtime\`. The same tools give the same bytes. When Ubuntu offers other versions of the
+tools, the build stops. \`ALLOW_OTHER_TOOLS=1 runtime/build.sh\` goes on with them, and gives other bytes. On the site, each \`.mjs\` file and
 \`sw.js\` starts with three more lines, which name the version and its source.
 
 ## Change and relink
