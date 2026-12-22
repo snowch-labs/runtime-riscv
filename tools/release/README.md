@@ -64,7 +64,8 @@ nothing to check, because every release builds every file from the source beside
    again without signing in. If a download is wrong, it removes the offline archive, never a source file.
 3. In a second pull request, add the version to `release/hosted.json` and set
    `release/manifest.json` back to `null`. After the merge, `pages.yml` checks every source file
-   again, and then serves the version. At most two versions are served.
+   again, and then serves the version. At most two versions are served. Between the two merges the
+   site says that the version is not hosted yet.
 
 When Ubuntu offers a newer compiler, step 2 stops with "Install the pinned versions". Then a new
 round is needed: new versions, the new compiler's source, a new machine and its review.
