@@ -183,7 +183,7 @@ It checks each kept or saved file first.
 | `crash` | the machine broke. `start` makes a new one |
 | `not-started` | no `start` yet, or the machine has ended |
 | `bad-request`, `bad-version`, `unknown` | the page asked for something that is not there |
-| `needs-user-action`, `not-hosted`, `quota` | why nothing was saved |
+| `needs-user-action`, `not-hosted`, `quota`, `removed` | why nothing was saved, or not everything. The last two are in the result of `save`: the device is full, or the copy was removed meanwhile |
 | `failed` | the text says why. A request that the engine refused has this code |
 
 **None of these is a build error.** A program that does not assemble gives `ok: true`, with

@@ -3,8 +3,8 @@
   "runtime": [
     {
       "file": "frame.mjs",
-      "size": 36969,
-      "sha256": "32f4f7e5dd1ac80ce043af35065b96a9ab5237d05a6732ac180b6307bbb29a2b",
+      "size": 37517,
+      "sha256": "b1739510dfe689db58130e1e2a0236ae241b9416ba4a38c58d0c311725c01d4d",
       "from": "git"
     },
     {

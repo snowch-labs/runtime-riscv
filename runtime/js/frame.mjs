@@ -122,9 +122,10 @@ export async function readStatus(base, version, fetcher = fetch, limitMs = STALL
 // keeps (save rule 9): every notice and licence row first, then the
 // manifest, then the rest, and nothing more if a notice could not be
 // saved. So an interrupted save never holds a binary without its notices,
-// and a cache that holds the manifest holds every notice.
+// and a cache that holds the manifest holds every notice. gone(): whether the
+// copy was removed meanwhile, so that there is nothing left to save into.
 export async function save({base, manifestBytes, manifest, cache, fetcher = fetch, sleep = wait,
-  concurrency = 6, progress} = {}) {
+  concurrency = 6, progress, gone = () => false} = {}) {
   const files = manifest.files;
   const stats = {files: files.length, reused: 0, fetched: 0, replaced: 0, retries: 0, errors: []};
   let done = 0, quota = false;
@@ -150,7 +151,7 @@ export async function save({base, manifestBytes, manifest, cache, fetcher = fetc
   async function each(list) {
     let next = 0;
     async function lane() {
-      while (next < list.length && !quota) {
+      while (next < list.length && !quota && !gone()) {
         const entry = list[next++];
         await one(entry).catch(failed);
         progress?.(++done, files.length);
@@ -164,9 +165,10 @@ export async function save({base, manifestBytes, manifest, cache, fetcher = fetc
       new Response(manifestBytes, {headers: {'content-type': 'application/json'}})).catch(failed);
   }
   if (!stats.errors.length) await each(files.filter((f) => !NOTICE_KINDS.includes(f.kind)));
-  const result = {...stats, complete: stats.errors.length === 0 && !quota, errors: stats.errors.slice(0, 10),
+  const result = {...stats, complete: stats.errors.length === 0 && !quota && !gone(), errors: stats.errors.slice(0, 10),
     errorCount: stats.errors.length};
   if (quota) result.code = 'quota';
+  if (gone()) result.code = 'removed';
   return result;
 }
 
@@ -298,6 +300,7 @@ export function commands(env) {
   const {base, version} = env;
   const name = cacheName(base);
   const open = () => env.caches.open(name);
+  let removals = 0;
   let running = null, starting = null, giveUp = null, busy = 0, still;
   // Tell the worker when nothing starts or runs, so that the notices of a
   // first visit do not compete with the first build. ms: a page often builds
@@ -490,10 +493,12 @@ export function commands(env) {
       const {buffer: manifestBytes} = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher});
       const manifest = readManifest(manifestBytes, version);
       const sets = asked ? merge(before.chosen, names, manifest) : before.chosen;
-      const cache = await open();
+      const cache = await open(), seen = removals;
       await cache.put(consentKey(base), new Response(JSON.stringify({sets}), {headers: {'content-type': 'application/json'}}));
       const result = await save({base, manifestBytes, manifest: {...manifest, files: chosen(manifest, sets)}, cache,
-        fetcher: env.fetcher, progress});
+        fetcher: env.fetcher, progress, gone: () => removals !== seen});
+      // Another page can have removed the copy too.
+      if (result.complete && (await state()).saved !== 'complete') Object.assign(result, {complete: false, code: 'removed'});
       return {...result, persisted, resumed: !asked, sets};
     },
     // Check every file of the saved sets, or, with no save, every kept file.
@@ -509,6 +514,7 @@ export function commands(env) {
     async remove({version: v} = {}) {
       if (!env.activated()) throw new Refused('needs-user-action', 'Removing saved files needs the learner to ask for it.');
       const target = v === undefined || v === version ? name : other(v).cache;
+      if (target === name) removals++;
       return {removed: await env.caches.delete(target)};
     },
     // Turn keeping as you go on or off for every version of this runtime,
@@ -715,6 +721,7 @@ function page() {
       const result = await handlers.save({}, (done, total) => show(`Saving: ${done} of ${total} files.`), true);
       show(result.complete ? 'Saved for offline use, and every file checked.' :
         result.code === 'quota' ? 'Saving stopped: not enough storage on this device.' :
+        result.code === 'removed' ? 'Saving stopped: the saved files were removed.' :
         `Saving stopped: ${result.errorCount} files failed. Save again to repair the copy.`);
     } catch (error) {
       show(String(error?.message || error));

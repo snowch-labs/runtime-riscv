@@ -583,6 +583,24 @@ test('a save stops at the first quota error', async () => {
   assert.ok(result.fetched + result.errorCount < COUNT, 'it does not try every file');
 });
 
+test('a removal during a save ends it, and the result says so', async () => {
+  // In this page: at the first file after the notices, and at the last one.
+  for (const at of [NOTICES.length + 1, COUNT]) {
+    const t = env(), commands = frame.commands(t.env);
+    let removed;
+    const result = await commands.save({}, (done) => { if (done === at) removed = commands.remove(); }, true);
+    assert.equal((await removed).removed, true);
+    assert.deepEqual([result.complete, result.code], [false, 'removed']);
+    assert.equal((await commands.hello()).saved, 'none');
+    if (at < COUNT) assert.ok(result.fetched < COUNT, 'no more files are fetched');
+  }
+  // In another page, which this one does not hear of.
+  const t = env(), commands = frame.commands(t.env);
+  const result = await commands.save({}, (done) => { if (done === COUNT) t.caches.delete(frame.cacheName(BASE)); }, true);
+  assert.deepEqual([result.complete, result.code], [false, 'removed']);
+  assert.equal((await commands.save({}, null, true)).complete, true);
+});
+
 test('keep turns keeping off for every version, and removing files keeps the setting', async () => {
   const t = env();
   const commands = frame.commands(t.env);
