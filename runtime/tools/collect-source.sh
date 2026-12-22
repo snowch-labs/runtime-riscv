@@ -18,8 +18,7 @@ node -e '
 const {sources} = JSON.parse(require("fs").readFileSync(process.argv[1]));
 for (const s of sources) console.log([s.sha256, s.file, s.url].join("\t"));' "$HERE/sources.json" |
 while IFS=$'\t' read -r sum file url; do
-  [ -f "$D/$file" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$D/$file" "$url"
-  echo "$sum  $D/$file" | sha256sum -c --quiet
+  "$HERE/tools/fetch.sh" "$D/$file" "$sum" "$url"
   ln "$D/$file" "$S/$file" 2>/dev/null || cp "$D/$file" "$S/$file"
 done
 # Our patches, front end, boot loader, helper, settings and scripts, and the settings as the builds expanded them.

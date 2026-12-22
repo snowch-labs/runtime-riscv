@@ -3,20 +3,20 @@
   "runtime": [
     {
       "file": "worker.mjs",
-      "size": 2110,
-      "sha256": "b9e3c3f9a6d573baa09e3550ea07f2aeafbbcacda2b59198d1a7b5c7ae97650f",
+      "size": 2360,
+      "sha256": "1b4da49fe91e31fb64270bfe501b15e69777f4d44f0dbe7da60d049418f6a8c1",
       "from": "git"
     },
     {
       "file": "engine.mjs",
-      "size": 8756,
-      "sha256": "3b00c3bb8c09f0415175296eb0d20eeb686e5b3247f9a4272ba92da18e3d39ca",
+      "size": 11864,
+      "sha256": "6d702a79dcf3ba62be1500c2d405445966814a234bbb2b9adfdf7d7521eab0ed",
       "from": "git"
     },
     {
       "file": "vm.mjs",
-      "size": 8694,
-      "sha256": "aca739a998cced7d35f4be345435dbf04e953c5ccaa3b710faf76383668b106f",
+      "size": 10367,
+      "sha256": "34f169cbb8b03ba361e8807cd4c29a85408f01bb25e90f08fdc50bd2214aaf8e",
       "from": "git"
     },
     {
@@ -27,20 +27,20 @@
     },
     {
       "file": "rvemu.wasm",
-      "size": 104751,
-      "sha256": "acc5adb8079ff2bb397e8fc4b02feeb4c22996f0103c373cf27fd633330eee70",
+      "size": 104905,
+      "sha256": "cd07827c2db27992c29622d5ded7d6eec8bd1486cb518f985cbe91349d7475cc",
       "from": "build"
     },
     {
       "file": "machine.json",
       "size": 291,
-      "sha256": "ceff94aec4fba30866678414ae97f67f01ec4f0d70c0d6fbe167c7d050963e09",
+      "sha256": "3567cd701624faab1583d4c29e7ec2eeabaf02637a7530dc25535840f61c9666",
       "from": "build"
     },
     {
       "file": "machine.gz",
-      "size": 3261812,
-      "sha256": "f6a3a5493267d495eab26e2dcd2753c7b7cbb2fd7b0d72b9056472f40ecb51ed",
+      "size": 3220940,
+      "sha256": "1fa0cdc9c3e2b4d4d9bf8d4b58aa1a33e49590f1978907f3d84804aef33e3154",
       "from": "build"
     }
   ],

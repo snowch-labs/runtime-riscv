@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 // node mksnap.mjs FIRMWARE KERNEL INITRAMFS OUTDIR RAM_MB
 // Starts Linux, waits for the helper, and saves the machine as machine.gz.
+import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 import {dirname, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import fs from 'node:fs';
-import zlib from 'node:zlib';
 import {VM} from '../js/vm.mjs';
 const [, , firmware, kernel, initramfs, out, ram] = process.argv;
 globalThis.require = createRequire(import.meta.url);
@@ -27,7 +27,8 @@ const capture = async () => {
 };
 const first = await capture(), second = await capture();
 if (sha256(first.memory) !== sha256(second.memory)) { console.error('Two captures differ.'); process.exit(1); }
-const packed = zlib.gzipSync(first.memory, {level: 9});
+// GNU gzip, not Node's zlib: that one packs differently from one version of Node to the next.
+const packed = execFileSync('gzip', ['-9nc'], {input: first.memory, maxBuffer: 1 << 26});
 fs.writeFileSync(out + '/machine.gz', packed);
 fs.writeFileSync(out + '/machine.json', JSON.stringify({
   // The saved machine only fits the emulator it was made with.

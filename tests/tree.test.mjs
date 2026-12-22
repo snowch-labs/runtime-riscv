@@ -37,6 +37,24 @@ test('every source is a required release asset', () => {
     assert.deepEqual([row?.size, row?.sha256, row?.required], [s.size, s.sha256, true], s.file);
   }
 });
+test('the listed page files are the ones here', () => {
+  const rows = assets.runtime.filter(row => row.from === 'git');
+  assert.ok(rows.length);
+  for (const row of rows) assert.equal(createHash('sha256').update(fs.readFileSync(at('runtime/js/' + row.file))).digest('hex'), row.sha256, `${row.file}: run runtime/tools/assets.mjs`);
+});
+test('a broken download does not stay, and a wrong file is fetched again', () => {
+  const temp = fs.mkdtempSync(os.tmpdir() + '/fetch-');
+  try {
+    fs.writeFileSync(temp + '/there', 'right'); fs.writeFileSync(temp + '/file', 'half');
+    const get = (sum, url) => execFileSync('bash', [fileURLToPath(at('runtime/tools/fetch.sh')), temp + '/file', sum, url], {stdio: 'pipe'});
+    const right = createHash('sha256').update('right').digest('hex');
+    assert.throws(() => get('0'.repeat(64), 'file://' + temp + '/there'), /pinned/);
+    assert.deepEqual(fs.readdirSync(temp).sort(), ['file', 'there']);
+    get(right, 'file://' + temp + '/there');
+    assert.equal(fs.readFileSync(temp + '/file', 'utf8'), 'right');
+    get(right, 'file://' + temp + '/gone');            // nothing to fetch any more
+  } finally { fs.rmSync(temp, {recursive: true}); }
+});
 test('the listed licence texts are the ones here', () => {
   assert.deepEqual(assets.licences.map(row => place(row.file)).sort(), files.filter(name => name.startsWith('licences/') || name === 'LICENSE').sort());
   for (const row of assets.licences) assert.equal(createHash('sha256').update(fs.readFileSync(at(place(row.file)))).digest('hex'), row.sha256, row.file);

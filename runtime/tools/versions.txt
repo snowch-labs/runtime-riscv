@@ -6,6 +6,7 @@ binutils-riscv64-linux-gnu 2.42-4ubuntu2.12
 clang-15 1:15.0.7-14build3
 emscripten 3.1.6~dfsg-7
 gcc-13-riscv64-linux-gnu 13.3.0-6ubuntu2~24.04.2cross1
+gzip 1.12-1ubuntu3.2
 libgcc-13-dev-riscv64-cross 13.3.0-6ubuntu2~24.04.2cross1
 lld-15 1:15.0.7-14build3
 llvm-15 1:15.0.7-14build3

@@ -10,11 +10,12 @@
 # Needs: Emscripten, a riscv64-linux-gnu GCC, node, fakeroot, cpio, bc, bison, flex.
 # runtime/tools/versions.txt lists the versions. The build stops on other compilers.
 set -euo pipefail
+umask 022    # file modes are part of the guest's first files, and so of the saved machine
 HERE=$(cd "$(dirname "$0")" && pwd -P); ROOT=$(dirname "$HERE")
 B=${BUILD:-$ROOT/build}; D=${DOWNLOADS:-$ROOT/downloads}; OUT=${OUT:-$ROOT/out/runtime}
 J=${JOBS:-$(nproc)}; X=riscv64-linux-gnu; RAM_MB=${RAM_MB:-32}
 export SOURCE_DATE_EPOCH=1704067200 LC_ALL=C TZ=UTC
-export KBUILD_BUILD_TIMESTAMP='Mon Jan  1 00:00:00 UTC 2024' KBUILD_BUILD_USER=build KBUILD_BUILD_HOST=riscv-proto KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP='Mon Jan  1 00:00:00 UTC 2024' KBUILD_BUILD_USER=build KBUILD_BUILD_HOST=runtime-riscv KBUILD_BUILD_VERSION=1
 # Plain paths only: no "..", no links. The kernel's makefile resolves its own
 # folder, so the mapping below misses any other spelling and the bytes change.
 plain() { mkdir -p "$1"; (cd "$1" && pwd -P); }
@@ -38,9 +39,7 @@ where() { printf 'build %s\ndownloads %s\nout %s\n' "$B" "$D" "$OUT"; }
 
 fetch() {
   for n in tinyemu linux busybox binutils musl; do
-    local f=$D/$(field $n file)
-    [ -f "$f" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$f" "$(field $n url)"
-    echo "$(field $n sha256)  $f" | sha256sum -c --quiet
+    "$HERE/tools/fetch.sh" "$D/$(field $n file)" "$(field $n sha256)" "$(field $n url)"
   done
 }
 unpack() {
