@@ -77,12 +77,16 @@ Run `pages.yml` by hand and name the version. Only the site changes: the release
 cancelled or red, start a new one. Then record the takedown in `release/suspended.json` in a pull request,
 before you merge anything else.
 
+A takedown only takes down. It serves what the site serves at that time, without the versions you name. A change of
+`hosted.json` that is merged but not deployed yet waits for its own deploy, which asks the consumers and checks every source file.
+
 Pages can serve an old `status.json` for 10 to 15 minutes. So a deploy also reads which takedowns
 GitHub lists for the last 30 minutes, from the names of their runs. It looks at that, at the live site and at
 the head of `main` when it plans, after the build, and right before it goes live. **It stops, red, when `main`
 has moved on or when it would bring a version back.** That is meant: do not run it again. A run that
-takes a version down goes on when `main` moves, unless a pull request changed meanwhile what else is served. Then it stops
-too: start a new one. An old one cannot be run again.
+takes a version down goes on when `main` moves, unless a pull request changed meanwhile what else is to be served, or another
+deploy changed the site. Then it stops too: start a new one. An old one cannot be run again. If you take a version down within
+15 minutes of another deploy, look at the site afterwards: Pages may still have told the takedown what it served before.
 
 A new head of `main` is deployed only after its `Checks` and `Release` runs pass. If one of them hangs or is red, a
 deploy that you need waits, and nothing tries again by itself: run that one again, or fix `main`. Taking a version down by
@@ -93,9 +97,12 @@ To bring a version back, take it out of `suspended.json` in a pull request, an h
 ## The hosting check
 
 `weekly.yml` fetches every source file of every release, and every file that the site serves,
-each week from Wednesday 10:00 UTC, and each hour while something is wrong. It opens one issue, and closes it
-when all is well again and every suspension on the site is recorded. It takes a version down when a file is missing or has other bytes, or when it could
-not be checked for 24 hours.
+each week from Wednesday 10:00 UTC, and each hour while something is wrong. It opens an issue, and closes it when all is well
+again. It takes a version down at once when a file is missing or has other bytes.
+
+Passing faults take a version down only after 24 hours of failed checks of that version, one after the other. The issue's
+body keeps since when, in a hidden last line. Leave that line as it is: without it, the hours start again. A suspension that is
+not recorded has an issue of its own, "Record a suspension".
 
 **GitHub stops scheduled workflows in a public repository after 60 days without activity.** The check
 then no longer runs, and nothing here can notice. To start it again, open
