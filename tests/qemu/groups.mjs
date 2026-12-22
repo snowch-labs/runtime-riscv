@@ -5,7 +5,8 @@
 // test. A case may use any register but sp, which it may read and not change.
 const hex = value => '0x' + BigInt.asUintN(64, BigInt(value)).toString(16);
 
-// The same numbers on every run, so a failure can be repeated.
+// The same numbers on every run, so a failure can be repeated. The generator is
+// "mulberry32", which is in the public domain.
 export function random(seed) {
   let a = seed >>> 0;
   const next = () => { a = a + 0x6d2b79f5 >>> 0; let t = Math.imul(a ^ a >>> 15, a | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return (t ^ t >>> 14) >>> 0; };

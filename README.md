@@ -107,3 +107,12 @@ checks that the two agree. Add the group before a lesson depends on it.
 The original work here is under the MIT licence, in `LICENSE`. Every other part
 keeps its own licence. Each release will carry the complete source of every GPL
 and LGPL part, GCC's included.
+
+Where our own code comes from:
+
+- The boot loader, the helper program, the browser front end, the page code, the
+  build scripts and the tests were written for this repository.
+- The patches to TinyEMU were written for this repository too. They change
+  TinyEMU's files and keep its MIT licence.
+- The random numbers in `tests/qemu/groups.mjs` come from "mulberry32", a small
+  public-domain generator.
