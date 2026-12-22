@@ -161,8 +161,8 @@ for the learner. Course and frame must have the same origin.
 
 | Command | What it does |
 |---|---|
-| `hello` | `runtime`, `version`, `saved`, `kept`, `keep`, `sets` and `features` |
-| `start` | Starts the machine. Sends `{id, progress: [n, 100]}`. Gives `saved`, `kept`, `status`, `checked` and `times` |
+| `hello` | `runtime`, `version`, `saved`, `kept`, `storage`, `keep`, `sets` and `features` |
+| `start` | Starts the machine. Sends `{id, progress: [n, 100]}`. Gives `saved`, `kept`, `storage`, `status`, `checked` and `times` |
 | `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
 | `stop` | Ends the machine, or a start that is not done. The program is gone, and saved files stay. A request that ran, `start` too, fails with `Stopped`. To end only what runs, use `interrupt` |
 | `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
@@ -174,10 +174,13 @@ command,** and ignore fields that you do not know: a later version can have more
 `start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
 It checks each file against `offline-manifest.json`: a kept or saved one before the start, and
 one from the network when it comes. A wrong one is fetched once more, past the browser's cache.
-If the manifest does not come, the start goes on without that check.
+If the manifest does not come, the start goes on, and only a web page in place of a file is
+noticed. Nothing checks the frame's own three files, `frame.html`, `frame.mjs` and `download.mjs`,
+before they run.
 
 When the browser refuses storage or has no service worker, as some settings and private windows
-do, `start` works from the network and nothing is kept.
+do, `start` works from the network and nothing is kept. `storage: false` says that the browser
+refuses it.
 
 | Code | Meaning |
 |---|---|

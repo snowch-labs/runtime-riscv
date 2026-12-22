@@ -326,6 +326,7 @@ export function commands(env) {
   // A browser can refuse storage: its settings, or a private window. Then every use of
   // caches throws, or there is no caches at all. Nothing is kept then, and Linux starts.
   const names = async () => { try { return await env.caches.keys(); } catch { return []; } };
+  const storage = async () => { try { await env.caches.keys(); return true; } catch { return false; } };
   const exists = async (cache = name) => (await names()).includes(cache);
   async function writable(cache) {
     try { return await env.caches.open(cache); } catch (error) {
@@ -455,14 +456,14 @@ export function commands(env) {
     ended.catch(() => {});
     running = {machine, ended, reject};
     if (late) lateStatus(running);
-    return {version, restored: true, saved, kept, status: judged, checked, times: machine.times};
+    return {version, restored: true, saved, kept, storage: await storage(), status: judged, checked, times: machine.times};
   }
   return {
     async hello() {
       const {saved, kept, manifest, cache} = await state();
       const sets = manifest ? Object.fromEntries(Object.entries(await setsHeld(base, manifest, cache))
         .map(([name, set]) => [name, set.saved])) : {};
-      return {runtime: env.runtime, version, base, saved, kept, keep: await keeping(), sets,
+      return {runtime: env.runtime, version, base, saved, kept, storage: await storage(), keep: await keeping(), sets,
         features: [...FEATURES]};
     },
     async status() {
@@ -749,7 +750,8 @@ function page() {
   const button = document.getElementById('save');
   const state = document.getElementById('state');
   const show = (text) => { state.textContent = text; };
-  handlers.hello().then(({saved}) => show(saved === 'complete' ? 'Saved for offline use.' :
+  handlers.hello().then(({saved, storage}) => show(!storage ? 'This browser does not let this page save files. Linux works, with a connection.' :
+    saved === 'complete' ? 'Saved for offline use.' :
     saved === 'partial' ? 'The saved copy is incomplete. Save again to finish it.' : 'Not saved for offline use.'));
   button.addEventListener('click', async () => {
     button.disabled = true;
