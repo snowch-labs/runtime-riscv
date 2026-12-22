@@ -21,7 +21,8 @@ async function load(file, limit = 30000) {
 }
 
 // Whether bytes that came are the file. "network" is the answer when they are not: a sign-in
-// page, or half a file, says nothing about the machine. machine.json knows the others' SHA-256.
+// page, or half a file, says nothing about the machine. machine.json knows the others' SHA-256,
+// and the frame sends that of machine.json: {info}.
 const parse = buffer => { try { return JSON.parse(new TextDecoder().decode(buffer)); } catch { return null; } };
 const isInfo = buffer => { const info = parse(buffer); return [info?.emulator, info?.sha256, info?.downloadSha256].every(text => /^[0-9a-f]{64}$/.test(text)); };
 const matches = (...names) => async (buffer, info) => !globalThis.crypto?.subtle || names.map(name => info[name]).includes(await hash(buffer));
@@ -35,7 +36,7 @@ export async function handle(name, data, tell = {}) {
       const get = async (file, check, onProgress) => new Uint8Array(
         (await download(new URL(file, base).href, {check, onProgress, onState: late(file)})).buffer);
       const [{default: factory}, info] = await Promise.all([
-        load('rvemu.mjs'), get('machine.json', isInfo).then(parse)]);
+        load('rvemu.mjs'), get('machine.json', async buffer => isInfo(buffer) && (!data?.info || !globalThis.crypto?.subtle || await hash(buffer) === data.info)).then(parse)]);
       const is = (...names) => buffer => matches(...names)(buffer, info);
       const made = new Engine({factory, options: {locateFile: file => new URL(file, base).href}, info,
         // A server may already have undone the compression.

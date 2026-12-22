@@ -172,7 +172,12 @@ for the learner. Course and frame must have the same origin.
 command,** and ignore fields that you do not know: a later version can have more of both.
 
 `start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
-It checks each kept or saved file first.
+It checks each file against `offline-manifest.json`: a kept or saved one before the start, and
+one from the network when it comes. A wrong one is fetched once more, past the browser's cache.
+If the manifest does not come, the start goes on without that check.
+
+When the browser refuses storage or has no service worker, as some settings and private windows
+do, `start` works from the network and nothing is kept.
 
 | Code | Meaning |
 |---|---|
@@ -183,7 +188,7 @@ It checks each kept or saved file first.
 | `crash` | the machine broke. `start` makes a new one |
 | `not-started` | no `start` yet, or the machine has ended |
 | `bad-request`, `bad-version`, `unknown` | the page asked for something that is not there |
-| `needs-user-action`, `not-hosted`, `quota`, `removed` | why nothing was saved, or not everything. The last two are in the result of `save`: the device is full, or the copy was removed meanwhile |
+| `needs-user-action`, `not-hosted`, `no-storage`, `quota`, `removed` | why nothing was saved, or not everything. `no-storage`: the browser lets this page save nothing. The last two are in the result of `save`: the device is full, or the copy was removed meanwhile |
 | `failed` | the text says why. A request that the engine refused has this code |
 
 **None of these is a build error.** A program that does not assemble gives `ok: true`, with
