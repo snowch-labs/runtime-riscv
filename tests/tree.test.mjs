@@ -102,3 +102,28 @@ test('the workflows pin their actions, and a job may write only where it must', 
     assert.equal(text.includes('id-token') && name === 'checks.yml', false);
   }
 });
+
+test('a release builds the machine again, and stops when a byte differs', () => {
+  const text = fs.readFileSync(at('.github/workflows/release.yml'), 'utf8');
+  const build = text.slice(text.indexOf('\n  build:\n'), text.indexOf('\n  publish:\n'));
+  // Built from source, then compared, and only then made into release files. Nothing may skip the comparison.
+  const order = ['run: runtime/build.sh\n', 'run: node runtime/tools/assets.mjs --compare\n', 'tools/release/make.py release '].map(step => build.indexOf(step));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], String(order));
+  assert.doesNotMatch(build, /continue-on-error|actions\/cache|\|\|/);
+  assert.match(text, /^    needs: \[plan, build\]\n/m);
+
+  const copy = fs.mkdtempSync(os.tmpdir() + '/compare-');
+  try {
+    for (const folder of ['runtime/tools', 'release', 'out/runtime']) fs.mkdirSync(`${copy}/${folder}`, {recursive: true});
+    fs.copyFileSync(at('runtime/tools/assets.mjs'), copy + '/runtime/tools/assets.mjs');
+    const names = ['rvemu.mjs', 'rvemu.wasm', 'machine.json', 'machine.gz'], run = (...args) => execFileSync('node', [copy + '/runtime/tools/assets.mjs', ...args], {stdio: 'pipe'}).toString();
+    for (const name of names) fs.writeFileSync(`${copy}/out/runtime/${name}`, name);
+    run();
+    assert.match(run('--compare'), /All built files are the listed ones/);
+    for (const name of names) {
+      fs.writeFileSync(`${copy}/out/runtime/${name}`, name + '!');
+      assert.throws(() => run('--compare'), error => error.status === 1 && error.stdout.toString().startsWith(name + ' differs'));
+      fs.writeFileSync(`${copy}/out/runtime/${name}`, name);
+    }
+  } finally { fs.rmSync(copy, {recursive: true}); }
+});
