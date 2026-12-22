@@ -101,7 +101,8 @@ each week from Wednesday 10:00 UTC, and each hour while something is wrong. It o
 again. It takes a version down at once when a file is missing or has other bytes.
 
 Passing faults take a version down only after 24 hours of failed checks of that version, one after the other. The issue's
-body keeps since when, in a hidden last line. Leave that line as it is: without it, the hours start again. A suspension that is
+body keeps since when, in a hidden last line. Leave that line as it is: without it, the hours start again. They also start again
+when no check ran for 6 hours. A suspension that is
 not recorded has an issue of its own, "Record a suspension".
 
 **GitHub stops scheduled workflows in a public repository after 60 days without activity.** The check

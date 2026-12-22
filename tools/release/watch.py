@@ -39,6 +39,8 @@ RECORD = 'Record a suspension'
 WEEKDAY, HOUR = 2, 10
 RESULT = 'verdict'  # the artifact of a check that gave a result
 TRANSIENT_LIMIT = datetime.timedelta(hours=24)
+# While the issue is open a check is due each hour. After a longer pause nobody knows what was in between.
+PAUSE = datetime.timedelta(hours=6)
 PAGES = 'pages.yml'
 LIMIT = 60000
 SINCE = re.compile(r'\n*<!-- failing since: (.*) -->\s*\Z')
@@ -101,21 +103,22 @@ def failing_since(verdict, issue, at):
     The times come from the hidden line in the issue's body. A version that passed has none there.
     A line that is missing or cannot be read counts as from now: that can only make the wait longer.
     A check that could not read the live status.json does not know what is hosted. It keeps the times
-    that are there and adds none.
+    that are there and adds none. After a pause in the checks the hours start again.
     """
     found = SINCE.search((issue or {}).get('body') or '')
     try:
         old = {v: parse_time(t) for v, t in json.loads(found[1]).items()} if found else {}
-        past = {v: min(t, at) for v, t in old.items()}
+        recent = at - old.pop('checked', at - 2 * PAUSE) <= PAUSE
+        past = {v: min(t, at) for v, t in old.items()} if recent else {}
     except (TypeError, ValueError, AttributeError):
         past = {}
     return {v: past.get(v, at) for v, r in failing(verdict).items()
             if r['hosted'] or (r.get('unrecorded') is None and v in past)}
 
 
-def with_since(body, since):
-    """The body with these times as its last, hidden line."""
-    times = json.dumps({v: t.isoformat(timespec='seconds') for v, t in since.items()}, sort_keys=True)
+def with_since(body, since, at):
+    """The body with these times, and the time of this check, as its last, hidden line."""
+    times = json.dumps({v: t.isoformat(timespec='seconds') for v, t in {**since, 'checked': at}.items()}, sort_keys=True)
     return SINCE.sub('', body) + f'\n\n<!-- failing since: {times} -->'
 
 
@@ -172,14 +175,19 @@ def report(verdict, env, read=None, write=None):
     since = failing_since(verdict, issue, at)
     run_url = f"https://github.com/{pipeline.REPO}/actions/runs/{env['GITHUB_RUN_ID']}"
     if action == 'open':
-        write('issues', 'POST', dict(title=TITLE, body=with_since(text(verdict, suspend, run_url), since)))
+        write('issues', 'POST', dict(title=TITLE, body=with_since(text(verdict, suspend, run_url), since, at)))
     elif action == 'comment':
-        write(f"issues/{issue['number']}", 'PATCH', dict(body=with_since(issue.get('body') or '', since)))
+        write(f"issues/{issue['number']}", 'PATCH', dict(body=with_since(issue.get('body') or '', since, at)))
         write(f"issues/{issue['number']}/comments", 'POST', dict(body=text(verdict, suspend, run_url)))
     elif action == 'close':
         write(f"issues/{issue['number']}/comments", 'POST',
               dict(body=f'The hosting check in {run_url} passed. Closing. The weekly schedule resumes.'))
-        write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed'))
+        # Without the hidden line: somebody may open the issue again by hand.
+        write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed',
+                                                         body=SINCE.sub('', issue.get('body') or '')))
+    if suspend:
+        write(f'actions/workflows/{PAGES}/dispatches', 'POST', dict(ref='main', inputs=dict(suspend=' '.join(suspend))))
+    # The takedown comes first: nothing below may stop it.
     issue = open_issue(read, RECORD)
     record = decide_record(verdict, issue)
     if record == 'open':
@@ -188,8 +196,6 @@ def report(verdict, env, read=None, write=None):
         write(f"issues/{issue['number']}/comments", 'POST',
               dict(body=f'The hosting check in {run_url} found every suspension recorded. Closing.'))
         write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed'))
-    if suspend:
-        write(f'actions/workflows/{PAGES}/dispatches', 'POST', dict(ref='main', inputs=dict(suspend=' '.join(suspend))))
     print('Issue action', action, '. Suspend', suspend or 'nothing')
     return action, suspend
 
