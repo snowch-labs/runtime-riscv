@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{runtime}} {{version}}: local start</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem}
+pre{background:#111;color:#eee;padding:.5rem;min-height:6rem;white-space:pre-wrap}
+textarea{width:100%;box-sizing:border-box;height:12rem;font:14px/1.5 monospace}iframe{width:100%;height:20rem;border:1px solid #888}</style>
+</head>
+<body>
+<h1>{{runtime}} {{version}}, local start</h1>
+<p><strong>Use trusted code only.</strong> <strong>Keep secrets out of the guest.</strong></p>
+<p><a href="{{base}}index.html">Notices, licences and source</a> · <a href="/">Archive home</a></p>
+<p><label for="source">RISC-V program</label></p>
+<textarea id="source" spellcheck="false">.globl _start
+_start:
+    li   a0, 40
+    addi a0, a0, 2      # 40 + 2
+    li   a7, 93         # exit, with the number in a0
+    ecall
+</textarea>
+<p><button id="run" type="button" disabled>Start Linux and run it</button> <span id="state" role="status">Loading the frame...</span></p>
+<pre id="out"></pre>
+<iframe id="frame" title="The runtime's own page"></iframe>
+<script type="module">
+const $ = id => document.getElementById(id), frame = $('frame'), waiting = new Map(), channel = new MessageChannel();
+let next = 0;
+const ask = (cmd, args) => new Promise((done, fail) => { waiting.set(++next, {done, fail}); channel.port1.postMessage({id: next, cmd, args}); });
+channel.port1.onmessage = ({data}) => {
+  if (data.id === 0) { $('state').textContent = 'Not started.'; $('run').disabled = false; return; }
+  if (data.progress) { $('state').textContent = `Starting: ${data.progress[0]} of ${data.progress[1]}`; return; }
+  const call = waiting.get(data.id);
+  if (!call) return;
+  waiting.delete(data.id);
+  if (data.ok) call.done(data.result); else call.fail(new Error(data.error));
+};
+let connected = false;
+function connect() {
+  if (connected) return;
+  connected = true;
+  frame.contentWindow.postMessage({type: 'connect'}, location.origin, [channel.port2]);
+}
+addEventListener('message', event => { if (event.source === frame.contentWindow && event.data?.type === 'runtime-frame-ready') connect(); });
+frame.src = '{{base}}frame.html';           // only now: its first message must not come before the listener
+let started = false;
+$('run').addEventListener('click', async () => {
+  $('run').disabled = true; $('out').textContent = '';
+  try {
+    if (!started) { await ask('start'); started = true; }
+    $('state').textContent = 'Ready.';
+    const built = await ask('build', {source: $('source').value});
+    if (!built.ok) $('out').textContent = 'It does not assemble.\n' + JSON.stringify(built, null, 2);
+    else {
+      const end = await ask('run');
+      $('out').textContent = end.out + '\nEnd: ' + JSON.stringify(end.end);
+    }
+  } catch (error) { started = false; $('state').textContent = 'Stopped: ' + error.message; }
+  $('run').textContent = 'Run it'; $('run').disabled = false;
+});
+</script>
+</body>
+</html>
