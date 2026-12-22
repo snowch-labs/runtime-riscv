@@ -1,4 +1,4 @@
-# The files of a release
+# Releases
 
 `make.py` turns the built runtime and its source files into the files of one release, as
 section 2 of the
@@ -44,6 +44,61 @@ no step that carries a captured machine: this runtime's machine is built again e
 compared. And rule 7 of the contract, on files carried over from an earlier release, has
 nothing to check, because every release builds every file from the source beside it.
 
+## Publish a release
+
+**Merging a reviewed pull request is the approval.** Nobody dispatches or uploads anything.
+
+1. In a pull request, name the release in `release/manifest.json`:
+
+   ```json
+   {"version": "v0.1.0-rc.1", "title": "RISC-V Linux runtime v0.1.0-rc.1", "notes": "notes/v0.1.0-rc.1.md",
+    "expect": {"snapshot": {"sha256": "...", "size": 0}}}
+   ```
+
+   `expect.snapshot` is the reviewed `machine.gz`, as in `release/assets.json`. The version is
+   the one in `release/site.json`, because the machine holds its own address. `preflight` checks both,
+   and `qemu` then fails unless its build gave exactly the listed bytes.
+2. After the merge, `release.yml` waits for the checks of `main`. It builds everything on a clean
+   machine with the exact tools in `runtime/tools/versions.txt`, and stops on any other byte. It attests
+   every file, publishes binaries and source together as a prerelease, and downloads each file
+   again without signing in. If a download is wrong, it removes the offline archive, never a source file.
+3. In a second pull request, add the version to `release/hosted.json` and set
+   `release/manifest.json` back to `null`. After the merge, `pages.yml` checks every source file
+   again, and then serves the version. At most two versions are served.
+
+When Ubuntu offers a newer compiler, step 2 stops with "Install the pinned versions". Then a new
+round is needed: new versions, the new compiler's source, a new machine and its review.
+
+## Take a version down
+
+Run `pages.yml` by hand and name the version. Only the site changes: the release and its source stay.
+Then record it in `release/suspended.json` in a pull request.
+
+## The hosting check
+
+`weekly.yml` fetches every source file of every release, and every file that the site serves,
+each Wednesday, and each hour while something is wrong. It opens one issue, and closes it
+when all is well again. It takes a version down when a file is missing or has other bytes, or when it could
+not be checked for 24 hours.
+
+**GitHub stops scheduled workflows in a public repository after 60 days without activity.** The check
+then no longer runs, and nothing here can notice. To start it again, open
+[the workflow's page](https://github.com/snowch-labs/runtime-riscv/actions/workflows/weekly.yml) and choose
+"Enable workflow".
+
+## The tools
+
+| File | What |
+|---|---|
+| `make.py` | The files of a release, with `inventory.py`, `notices.py`, `offline_files.py`, `archive.py`, `common.py` |
+| `pipeline.py` | The jobs of `release.yml` |
+| `hosting.py` | The jobs of `pages.yml`, and the hosting check |
+| `watch.py` | What the hosting check does with its result |
+| `fetch.py` | Downloads without signing in, only from GitHub's hosts |
+| `release_state.py` | The form of the state files in `release/` |
+
 ```sh
 python3 -B -m unittest discover -s tools/release
 ```
+
+The tests use a stand-in for GitHub. They cannot prove a real release, attestation or deploy.

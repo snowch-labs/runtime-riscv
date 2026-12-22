@@ -80,8 +80,25 @@ test('the build uses plain paths, however the folder is given', () => {
     assert.throws(() => where(temp + '/with space'));
   } finally { fs.rmSync(temp, {recursive: true}); }
 });
-test('the workflow pins its actions and asks only to read', () => {
-  const text = fs.readFileSync(at('.github/workflows/checks.yml'), 'utf8');
-  assert.match(text, /^permissions:\n  contents: read\n/m);
-  for (const [, use] of text.matchAll(/uses: (\S+)/g)) assert.match(use, /@[0-9a-f]{40}$/);
+test('the workflows pin their actions, and a job may write only where it must', () => {
+  const allowed = {
+    'checks.yml': [], 'release.yml': ['publish: attestations', 'publish: contents', 'publish: id-token'],
+    'pages.yml': ['deploy: id-token', 'deploy: pages'], 'weekly.yml': ['report: actions', 'report: issues']};
+  assert.deepEqual(files.filter(name => name.startsWith('.github/workflows/')).map(name => name.slice(18)).sort(), Object.keys(allowed).sort());
+  for (const [name, writes] of Object.entries(allowed)) {
+    const text = fs.readFileSync(at('.github/workflows/' + name), 'utf8');
+    assert.match(text, name === 'checks.yml' ? /^permissions:\n  contents: read\n/m : /^permissions: \{\}\n/m);
+    for (const [, use] of text.matchAll(/uses: (\S+)/g)) assert.match(use, /@[0-9a-f]{40}$/);
+    const found = [];
+    let job;
+    for (const line of text.slice(text.indexOf('\njobs:')).split('\n')) {
+      job = line.match(/^  ([\w-]+):$/)?.[1] ?? job;
+      const write = line.match(/^      ([\w-]+): write$/)?.[1];
+      if (write) found.push(`${job}: ${write}`);
+    }
+    assert.deepEqual(found.sort(), writes);
+    assert.doesNotMatch(text, /write-all|pull_request_target|secrets\./);
+    if (name === 'release.yml') assert.doesNotMatch(text, /ALLOW_OTHER_TOOLS:/);
+    assert.equal(text.includes('id-token') && name === 'checks.yml', false);
+  }
 });

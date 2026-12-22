@@ -1,0 +1,146 @@
+name: Release
+# Merging a reviewed change to main is the approval. release/manifest.json names
+# the release, or is null. The build job makes everything from source on a clean
+# machine. The saved machine must have the reviewed SHA-256 the manifest pins.
+# See tools/release/README.md.
+on:
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+# No workflow-level concurrency. Every completed Checks run starts this workflow,
+# and a pending run in a group is cancelled by the next one. Only the publish job
+# joins the group below.
+
+jobs:
+  plan:
+    if: >-
+      github.repository_id == '1506723375' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      sha256: ${{ steps.plan.outputs.sha256 }}
+      size: ${{ steps.plan.outputs.size }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check main and decide what to do
+        id: plan
+        run: python3 -B tools/release/pipeline.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.action == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      candidate: ${{ steps.record.outputs.candidate }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      SHA256: ${{ needs.plan.outputs.sha256 }}
+      SIZE: ${{ needs.plan.outputs.size }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+      - name: Install the compilers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            emscripten gcc-riscv64-linux-gnu fakeroot cpio bc bison flex
+      # ALLOW_OTHER_TOOLS is never set here. Other tool versions than the pinned ones stop the release.
+      - name: Build from source
+        run: runtime/build.sh
+      - name: Collect the source
+        run: runtime/tools/collect-source.sh
+      - name: Compare the built files with the reviewed ones
+        run: node runtime/tools/assets.mjs --compare
+      - name: Make the release files
+        run: |
+          python3 -B tools/release/make.py release out/runtime out/source "$VERSION" "$GITHUB_SHA" \
+            "$SHA256" "$SIZE" "$RUNNER_TEMP/out"
+      - name: Check and record the release files
+        id: record
+        run: python3 -B tools/release/pipeline.py record "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            ${{ runner.temp }}/out/site
+            ${{ runner.temp }}/out/sources
+            ${{ runner.temp }}/out/release
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.action == 'verify' ||
+       (needs.plan.outputs.action == 'build' && needs.build.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    # Only this job may attest. It never runs code from the build.
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACTION: ${{ needs.plan.outputs.action }}
+      CANDIDATE: ${{ needs.build.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - if: needs.build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/out
+      - name: Check the release files before anything changes
+        id: stage
+        run: python3 -B tools/release/pipeline.py stage "$RUNNER_TEMP/out"
+        env:
+          SUBJECTS: ${{ runner.temp }}/subjects.sha256
+      # stage says attest=false when the tag is published already, for example by an
+      # earlier run for this commit. The publish step then only verifies that release.
+      - name: Attest every release file before it becomes public
+        if: needs.plan.outputs.action == 'build' && steps.stage.outputs.attest == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/subjects.sha256
+      - name: Publish every file as a prerelease and verify the anonymous downloads
+        run: python3 -B tools/release/pipeline.py publish "$RUNNER_TEMP/out"
+        env:
+          SUBJECTS: ${{ runner.temp }}/subjects.sha256
