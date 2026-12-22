@@ -47,7 +47,10 @@ runtime/build.sh
 ```
 
 The result is in `out/runtime/`. The same tools give the same bytes each time.
-`runtime/tools/versions.txt` lists the versions used. For a release, also run:
+`runtime/tools/versions.txt` lists the versions. The build stops when a compiler
+or Emscripten package differs from the list, because a release publishes the
+source of that exact compiler. For a test only, `ALLOW_OTHER_TOOLS=1` turns the
+stop into a warning. For a release, also run:
 
 ```sh
 node runtime/tools/verify-sources.mjs    # check the archives with their publishers

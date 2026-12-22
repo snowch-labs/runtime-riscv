@@ -7,6 +7,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd); ROOT=$(dirname "$HERE")
 B=${BUILD:-$ROOT/build}; D=${DOWNLOADS:-$ROOT/downloads}; OUT=${OUT:-$ROOT/out}
 S=$OUT/source; L=$OUT/licences
+# The published compiler source must be the installed compiler's. No exception here.
+ALLOW_OTHER_TOOLS= "$HERE/tools/check-tools.sh"
 rm -rf "$S" "$L"; mkdir -p "$S" "$L"
 
 if [ -n "$(git -C "$ROOT" status --porcelain -- .)" ]; then echo "commit first" >&2; exit 1; fi
@@ -37,13 +39,13 @@ cp "$B/src-busybox/LICENSE" "$L/busybox-LICENSE.txt"
 cp "$B/src-binutils/COPYING3" "$L/GPL-3.0.txt"
 cp "$B/src-binutils/libiberty/COPYING.LIB" "$L/LGPL-2.1.txt"; grep -q "Version 2.1, February 1999" "$L/LGPL-2.1.txt"
 sed -n '/^ *Copyright notice:/,/jloup@gzip/p' "$B/src-binutils/zlib/README" >"$L/zlib.txt"; test -s "$L/zlib.txt"
-cp "$B/src-musl/COPYRIGHT" "$L/musl-COPYRIGHT.txt"
-tar xJOf "$D/gcc-13.3.0.tar.xz" gcc-13.3.0/COPYING.RUNTIME >"$L/GCC-exception-3.1.txt"
 # Two files under BSD terms that ask for their notice beside the programs. In
 # binutils, xatexit.c has the same copyright line and names the same terms.
 sed '/\*\//q' "$B/src-binutils/libiberty/bsearch_r.c" >"$L/libiberty-BSD.txt"
 sed -n '/^\/\*-$/,/\*\//p' "$B/src-busybox/shell/ash.c" >"$L/busybox-ash-BSD.txt"
 for n in libiberty busybox-ash; do grep -q "Regents of the University of California" "$L/$n-BSD.txt"; grep -q "SUCH DAMAGE" "$L/$n-BSD.txt"; done
+cp "$B/src-musl/COPYRIGHT" "$L/musl-COPYRIGHT.txt"
+tar xJOf "$D/gcc-13.3.0.tar.xz" gcc-13.3.0/COPYING.RUNTIME >"$L/GCC-exception-3.1.txt"
 cp /usr/share/doc/emscripten/copyright "$L/emscripten-copyright.txt"
 cp /usr/share/emscripten/system/lib/libc/musl/COPYRIGHT "$L/emscripten-musl-COPYRIGHT.txt"
 { cat /usr/share/common-licenses/Apache-2.0; echo; sed -n '/LLVM Exceptions to the Apache/,/^Files:/p' /usr/share/doc/llvm-15/copyright | sed '/^Files:/,$d;s/^ \.$//;s/^ //'; } >"$L/Apache-2.0-LLVM-exception.txt"

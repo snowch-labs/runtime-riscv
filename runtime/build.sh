@@ -8,7 +8,7 @@
 #   runtime/build.sh where      print the folders it would use, and do nothing
 #
 # Needs: Emscripten, a riscv64-linux-gnu GCC, node, fakeroot, cpio, bc, bison, flex.
-# runtime/tools/versions.txt records the versions used.
+# runtime/tools/versions.txt lists the versions. The build stops on other compilers.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P); ROOT=$(dirname "$HERE")
 B=${BUILD:-$ROOT/build}; D=${DOWNLOADS:-$ROOT/downloads}; OUT=${OUT:-$ROOT/out/runtime}
@@ -121,5 +121,6 @@ snapshot() { node "$HERE/tools/mksnap.mjs" "$B/fw.bin" "$B/bin/Image" "$B/bin/in
 steps=("$@"); [ $# -gt 0 ] || steps=(fetch unpack firmware emulator headers musl kernel busybox binutils agent image snapshot)
 if [ "${steps[*]}" = where ]; then where; exit; fi
 for s in "${steps[@]}"; do
+  case $s in fetch|unpack) ;; *) [ -n "${checked:-}" ] || "$HERE/tools/check-tools.sh"; checked=1;; esac
   echo "== $s"; "$s"
 done

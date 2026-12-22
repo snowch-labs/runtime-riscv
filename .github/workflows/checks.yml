@@ -46,6 +46,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             emscripten gcc-riscv64-linux-gnu qemu-user fakeroot cpio bc bison flex
       - name: Build the runtime from source
+        # Ubuntu can offer a newer compiler any day. That must not block other work, so
+        # here the build only warns. Without this setting it stops, as a release must.
+        env:
+          ALLOW_OTHER_TOOLS: '1'
         run: runtime/build.sh
       - name: Test the engine
         run: node --test tests/engine.test.mjs

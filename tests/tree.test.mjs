@@ -41,6 +41,11 @@ test('the listed licence texts are the ones here', () => {
   assert.deepEqual(assets.licences.map(row => place(row.file)).sort(), files.filter(name => name.startsWith('licences/') || name === 'LICENSE').sort());
   for (const row of assets.licences) assert.equal(createHash('sha256').update(fs.readFileSync(at(place(row.file)))).digest('hex'), row.sha256, row.file);
 });
+test('the pinned compiler is the one whose source is published', () => {
+  const pins = Object.fromEntries(fs.readFileSync(at('runtime/tools/versions.txt'), 'utf8').split('\n').filter(line => /^[^#]/.test(line)).map(line => line.split(' ')));
+  const published = sources.find(s => /^gcc-13_.*\.dsc$/.test(s.file)).version;
+  for (const name of ['gcc-13-riscv64-linux-gnu', 'libgcc-13-dev-riscv64-cross']) assert.equal(pins[name], published + 'cross1', name);
+});
 test('the build uses plain paths, however the folder is given', () => {
   const temp = fs.realpathSync(fs.mkdtempSync(os.tmpdir() + '/plain-'));
   try {
