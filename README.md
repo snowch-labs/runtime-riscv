@@ -4,9 +4,12 @@ A small RISC-V Linux system that runs in the browser. Courses use it to assemble
 run and step through RISC-V programs. The page gets registers, output and
 messages. It does not see Linux or the emulator.
 
-Nothing is released yet. A release will hold every file and its complete source, and the
-runtime's own site will serve it. A course starts it from there. A course must not carry
-copies of these files, because each copy needs its notices and its source beside it.
+The first prerelease is runtime-riscv v0.1.0-rc.1. A
+[release](https://github.com/snowch-labs/runtime-riscv/releases) holds every file and its complete
+source, and [the runtime's own site](https://snowch-labs.github.io/runtime-riscv/) serves it. A course
+starts it from there. A course must not carry copies of these files, because each copy needs its
+notices and its source beside it.
+
 ## What is inside
 
 | Part | Version | Licence |
