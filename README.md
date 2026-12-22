@@ -107,6 +107,17 @@ manual to see which one is wrong.
 To add a group, add an entry to `tests/qemu/groups.mjs` and a row above. A test
 checks that the two agree. Add the group before a lesson depends on it.
 
+## For reviewers
+
+A pull request can change the tests that it must pass, and one from a fork can do
+that too. A green check says nothing about a change to the check itself. **A person
+must read every change under `tests/` and `.github/`,** and ask why each changed or
+removed case is right.
+
+## Before a release
+
+[RELEASE-TODO.md](RELEASE-TODO.md) lists what is still missing.
+
 ## Licence
 
 The original work here is under the MIT licence, in `LICENSE`. Every other part
