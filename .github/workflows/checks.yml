@@ -25,6 +25,8 @@ jobs:
         run: node --test tests/frame.test.mjs
       - name: Test the release tools
         run: python3 -B -m unittest discover -s tools/release
+      - name: Check the release state files
+        run: python3 -B tools/release/release_state.py
       - name: Check that the scripts parse
         run: |
           set -euo pipefail
@@ -72,7 +74,9 @@ jobs:
           ALLOW_OTHER_TOOLS: '1'
         run: |
           set -euo pipefail
-          runtime/tools/collect-source.sh own
+          # When a release is named, collect every source file, with the exact tools, as the release will.
+          if [ "$(tr -d '[:space:]' <release/manifest.json)" = null ]; then own=own; else own=; fi
+          runtime/tools/collect-source.sh $own
           python3 -B tools/release/make.py folder out/runtime out/source \
             "$(node -p "require('./release/site.json').version")" "$(git rev-parse HEAD)" "$RUNNER_TEMP/made"
           npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
@@ -81,5 +85,5 @@ jobs:
         run: node tests/qemu/compare.mjs
       - name: Say whether the files are the ones listed in release/assets.json
         # A newer Ubuntu compiler gives other bytes. That is not a fault, so this step only tells.
-        continue-on-error: true
-        run: node runtime/tools/assets.mjs --compare
+        # When release/manifest.json names a release, it fails: the bytes tested above must be the released ones.
+        run: node runtime/tools/assets.mjs --compare || [ "$(tr -d '[:space:]' <release/manifest.json)" = null ]

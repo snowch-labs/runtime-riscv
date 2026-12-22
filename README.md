@@ -36,7 +36,10 @@ Apache-2.0 with the LLVM exception, and public domain). The licence texts are in
 | `release/components.json`, `licences.json` | Every part: its files, licences, notices and source files |
 | `release/assets.json` | The built files and their SHA-256 |
 | `release/site.json` | The version, and where it is served |
-| `tools/release/` | Makes the files of a release. See [its README](tools/release/README.md) |
+| `release/manifest.json` | The next release, or `null` |
+| `release/hosted.json`, `suspended.json`, `reasons.json`, `rights.json` | Which versions the site serves, and why others not |
+| `release/consumers.json` | The courses that use this runtime |
+| `tools/release/` | Makes, publishes and watches a release. See [its README](tools/release/README.md) |
 | `tests/` | The tests of the engine and of the frame, a check in a browser, the comparison with QEMU, and checks of this repository |
 
 No binary and no third-party archive is in git. They are release files.

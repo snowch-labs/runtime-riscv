@@ -17,13 +17,16 @@ const asset = name => name.replaceAll('~', '.');
 // The MIT text of a release is this repository's own LICENSE.
 const place = name => name === 'MIT.txt' ? 'LICENSE' : 'licences/' + name;
 
-test('git holds only small text files', () => {
+test('git holds only small text files, and no credentials', () => {
   assert.ok(files.length > 20);
   for (const name of files) {
     const bytes = fs.readFileSync(at(name));
     assert.ok(!bytes.includes(0), name + ' is not text');
     assert.ok(bytes.length < 200000, name + ' is too big');
     assert.doesNotMatch(name, /\.(wasm|gz|xz|bz2|bin|elf|o|a|cpio|img)$/);
+    // The patterns of runtime-linux's check of its tracked files.
+    assert.doesNotMatch(bytes.toString('latin1'), /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{35,}|github_pat_\w{60,}|AKIA[A-Z0-9]{16}|sk-[\w-]{36,}/, name + ' looks as if it holds a credential');
+    assert.doesNotMatch(name, /(^|\/)(\.env(\..*)?|\.netrc|id_(rsa|ed25519|ecdsa)|.*\.(pem|p12|pfx|key))$/);
   }
 });
 test('every source has a publisher\'s address, a hash and a word on how it was checked', () => {
@@ -80,8 +83,84 @@ test('the build uses plain paths, however the folder is given', () => {
     assert.throws(() => where(temp + '/with space'));
   } finally { fs.rmSync(temp, {recursive: true}); }
 });
-test('the workflow pins its actions and asks only to read', () => {
-  const text = fs.readFileSync(at('.github/workflows/checks.yml'), 'utf8');
-  assert.match(text, /^permissions:\n  contents: read\n/m);
-  for (const [, use] of text.matchAll(/uses: (\S+)/g)) assert.match(use, /@[0-9a-f]{40}$/);
+test('the workflows pin their actions, and a job may write only where it must', () => {
+  const allowed = {
+    'checks.yml': [], 'release.yml': ['publish: attestations', 'publish: contents', 'publish: id-token'],
+    'pages.yml': ['deploy: id-token', 'deploy: pages'], 'weekly.yml': ['report: actions', 'report: issues']};
+  assert.deepEqual(files.filter(name => name.startsWith('.github/workflows/')).map(name => name.slice(18)).sort(), Object.keys(allowed).sort());
+  for (const [name, writes] of Object.entries(allowed)) {
+    const text = fs.readFileSync(at('.github/workflows/' + name), 'utf8');
+    assert.match(text, name === 'checks.yml' ? /^permissions:\n  contents: read\n/m : /^permissions: \{\}\n/m);
+    for (const [, use] of text.matchAll(/uses: (\S+)/g)) assert.match(use, /@[0-9a-f]{40}$/);
+    const found = [];
+    let job;
+    for (const line of text.slice(text.indexOf('\njobs:')).split('\n')) {
+      job = line.match(/^  ([\w-]+):$/)?.[1] ?? job;
+      const write = line.match(/^      ([\w-]+): write$/)?.[1];
+      if (write) found.push(`${job}: ${write}`);
+    }
+    assert.deepEqual(found.sort(), writes);
+    assert.doesNotMatch(text, /write-all|pull_request_target|secrets\./);
+    if (name === 'release.yml') assert.doesNotMatch(text, /ALLOW_OTHER_TOOLS:/);
+    assert.equal(text.includes('id-token') && name === 'checks.yml', false);
+  }
+});
+
+test('a release builds the machine again, and stops when a byte differs', () => {
+  const text = fs.readFileSync(at('.github/workflows/release.yml'), 'utf8');
+  const build = text.slice(text.indexOf('\n  build:\n'), text.indexOf('\n  publish:\n'));
+  // Built from source, then compared, and only then made into release files. Nothing may skip the comparison.
+  const order = ['run: runtime/build.sh\n', 'run: node runtime/tools/assets.mjs --compare\n', 'tools/release/make.py release '].map(step => build.indexOf(step));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], String(order));
+  assert.doesNotMatch(build, /continue-on-error|actions\/cache|\|\|/);
+  assert.match(text, /^    needs: \[plan, build\]\n/m);
+
+  const copy = fs.mkdtempSync(os.tmpdir() + '/compare-');
+  try {
+    for (const folder of ['runtime/tools', 'release', 'out/runtime']) fs.mkdirSync(`${copy}/${folder}`, {recursive: true});
+    fs.copyFileSync(at('runtime/tools/assets.mjs'), copy + '/runtime/tools/assets.mjs');
+    const names = ['rvemu.mjs', 'rvemu.wasm', 'machine.json', 'machine.gz'], run = (...args) => execFileSync('node', [copy + '/runtime/tools/assets.mjs', ...args], {stdio: 'pipe'}).toString();
+    for (const name of names) fs.writeFileSync(`${copy}/out/runtime/${name}`, name);
+    run();
+    assert.match(run('--compare'), /All built files are the listed ones/);
+    for (const name of names) {
+      fs.writeFileSync(`${copy}/out/runtime/${name}`, name + '!');
+      assert.throws(() => run('--compare'), error => error.status === 1 && error.stdout.toString().startsWith(name + ' differs'));
+      fs.writeFileSync(`${copy}/out/runtime/${name}`, name);
+    }
+  } finally { fs.rmSync(copy, {recursive: true}); }
+});
+
+test('a job of a workflow runs only when it may', () => {
+  const main = "github.repository_id == '1506723375' && github.ref == 'refs/heads/main'";
+  const after = "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha && github.event.workflow_run.head_repository.full_name == github.repository))";
+  const jobs = {
+    'release.yml': {
+      // Only for a push to main whose checks passed. A pull request's checks start the workflow too.
+      plan: ['', `${main} && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && ${after}`],
+      build: ['plan', "needs.plan.outputs.action == 'build'"],
+      publish: ['[plan, build]', "!cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.action == 'verify' || (needs.plan.outputs.action == 'build' && needs.build.result == 'success'))"]},
+    'pages.yml': {
+      plan: ['', `${main} && (github.event_name == 'workflow_dispatch' || (${after}`],
+      site: ['plan', "needs.plan.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'"],
+      deploy: ['site', ''], check: ['[plan, deploy]', '']},
+    'weekly.yml': {
+      gate: ['', main], check: ['gate', "needs.gate.outputs.run == 'true'"],
+      report: ['[gate, check]', "${{ !cancelled() && needs.gate.outputs.run == 'true' }}"]}};
+  for (const [file, wanted] of Object.entries(jobs)) {
+    const text = fs.readFileSync(at('.github/workflows/' + file), 'utf8'), found = {};
+    for (const part of text.slice(text.indexOf('\njobs:\n') + 7).split(/^(?=  [\w-]+:$)/m)) {
+      const rule = part.match(/^    if: (?:>-\n((?:      .*\n)+)|(.*)\n)/m), needs = part.match(/^    needs: (.*)$/m);
+      found[part.match(/^  ([\w-]+):/)[1]] = [needs?.[1] ?? '', (rule?.[1] ?? rule?.[2] ?? '').trim().split(/\s+/).join(' ')];
+    }
+    assert.deepEqual(found, wanted, file);
+  }
+  const release = fs.readFileSync(at('.github/workflows/release.yml'), 'utf8'), pages = fs.readFileSync(at('.github/workflows/pages.yml'), 'utf8');
+  // Checked, then attested, then public.
+  const order = ['pipeline.py stage', 'actions/attest-build-provenance@', 'pipeline.py publish'].map(step => release.indexOf(step));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], String(order));
+  assert.match(release, /\n    workflows: \[Checks\]\n    types: \[completed\]\n    branches: \[main\]\n/);
+  assert.match(pages, /\n    workflows: \[Release\]\n    types: \[completed\]\n    branches: \[main\]\n/);
+  // A newer job that waits cancels an older one that waits. So a takedown does not queue with other deploys.
+  assert.match(pages, /\n      group: pages-site-\$\{\{ github\.event_name \}\}\n      cancel-in-progress: false\n/);
 });
