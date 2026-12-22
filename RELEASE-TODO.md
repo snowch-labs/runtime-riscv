@@ -50,7 +50,8 @@ The three workflows have run only in tests with a stand-in for GitHub. The first
 
 ## The runtime
 
-- [ ] Compare compressed instructions, misaligned addresses and paging with QEMU. Paging needs QEMU's system mode.
+- [x] Compare compressed instructions and misaligned addresses with QEMU
+- [ ] Compare paging with QEMU. It needs QEMU's system mode.
 - [x] Make `getrandom` quick
 - [ ] Move the trial lesson pages to the new engine. They still use an older copy, without the time-limit fix and `stop`.
 - [x] Typed input. The time a program waits for the learner does not count towards its limit.
