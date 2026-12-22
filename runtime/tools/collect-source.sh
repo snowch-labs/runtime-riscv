@@ -30,7 +30,8 @@ done
 # Our patches, front end, boot loader, helper, settings and scripts, and the settings as the builds expanded them.
 T=$(mktemp -d); (cd "$ROOT" && git archive --prefix=runtime-riscv/ HEAD .) | tar xf - -C "$T"
 mkdir -p "$T/runtime-riscv/runtime/expanded"
-cp "$B/bin/kernel.config.full" "$B/bin/busybox.config.full" "$T/runtime-riscv/runtime/expanded/"
+"$HERE/tools/kernel-settings.sh" "$B/bin/kernel.config.full" >"$T/runtime-riscv/runtime/expanded/kernel.config.full"
+cp "$B/bin/busybox.config.full" "$T/runtime-riscv/runtime/expanded/"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1704067200 -C "$T" -cf - runtime-riscv | gzip -n9 >"$S/runtime-riscv-source.tar.gz"
 rm -rf "$T"
 
