@@ -3,18 +3,19 @@
 // Everything is answered on 127.0.0.1, gzipped where the browser accepts it, as Pages does.
 //
 //   cd tests/browser && npm ci
-//   CHROMIUM=/usr/bin/google-chrome node tests/browser/check.mjs [SITE]
+//   CHROMIUM=/usr/bin/google-chrome node tests/browser/check.mjs SITE
 //
-// SITE holds runtime-riscv/<version>/. Without it, stage.mjs makes one from the built files.
+// SITE holds runtime-riscv/<version>/, as tools/release/make.py writes it:
+//
+//   runtime/build.sh && runtime/tools/collect-source.sh own
+//   python3 -B tools/release/make.py folder out/runtime out/source VERSION COMMIT MADE    # SITE is MADE/site
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import {gzipSync} from 'node:zlib';
 import playwright from 'playwright';
 import {site} from '../../runtime/tools/site.mjs';
-import {stage} from './stage.mjs';
 
 const TYPES = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript', '.js': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm'};
 const START = ['worker.mjs', 'engine.mjs', 'vm.mjs', 'download.mjs', 'rvemu.mjs', 'rvemu.wasm', 'machine.json', 'machine.gz'];
@@ -71,9 +72,8 @@ function connect() {
   });
 }
 
-const temp = process.argv[2] ? null : fs.mkdtempSync(os.tmpdir() + '/riscv-site-');
-const root = path.resolve(process.argv[2] ?? temp);
-if (temp) stage(temp);
+if (!process.argv[2]) throw Error('usage: check.mjs SITE');
+const root = path.resolve(process.argv[2]);
 const manifest = JSON.parse(fs.readFileSync(path.join(root, site.folder, site.version, 'offline-manifest.json')));
 const papers = manifest.files.filter(file => file.kind !== 'runtime').map(file => file.path);
 const {server, state, port} = await serve(root);
@@ -243,7 +243,6 @@ try {
   await browser.close();
   for (const res of state.held) res.destroy();
   server.closeAllConnections(); server.close();
-  if (temp) fs.rmSync(temp, {recursive: true});
 }
 console.log(failed ? `${failed} failed` : 'All of it works.');
 process.exitCode = failed ? 1 : 0;

@@ -23,6 +23,8 @@ jobs:
         run: node --test tests/tree.test.mjs
       - name: Test the frame and the offline worker
         run: node --test tests/frame.test.mjs
+      - name: Test the release tools
+        run: python3 -B -m unittest discover -s tools/release
       - name: Check that the scripts parse
         run: |
           set -euo pipefail
@@ -64,11 +66,17 @@ jobs:
       - name: Test the engine
         run: node --test tests/engine.test.mjs
       - name: Try it in a browser, with and without a network
-        # The runner's own Chrome. npm ci takes only the exact Playwright in the lock file.
+        # The version folder as a release makes it. The runner's own Chrome. npm ci takes
+        # only the exact Playwright in the lock file.
+        env:
+          ALLOW_OTHER_TOOLS: '1'
         run: |
           set -euo pipefail
+          runtime/tools/collect-source.sh own
+          python3 -B tools/release/make.py folder out/runtime out/source \
+            "$(node -p "require('./release/site.json').version")" "$(git rev-parse HEAD)" "$RUNNER_TEMP/made"
           npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
-          CHROMIUM="$(command -v google-chrome)" node tests/browser/check.mjs
+          CHROMIUM="$(command -v google-chrome)" node tests/browser/check.mjs "$RUNNER_TEMP/made/site"
       - name: Compare every register with QEMU
         run: node tests/qemu/compare.mjs
       - name: Say whether the files are the ones listed in release/assets.json
