@@ -1,0 +1,100 @@
+{
+  "about": "What each served file is, its licences, its notice files and its source files on the release. tools/release/inventory.py reads this with licences.json, runtime/sources.json and the version folder. A starting list for the licensing review, which confirms it. Paths are relative to the version folder. The parts of Linux have no files of their own: they are inside machine.gz.",
+  "notices": ["index.html", "SHA256SUMS", "licences/*"],
+  "sources": {
+    "runtime-riscv-source.tar.gz": {
+      "title": "This repository at the release commit, with the kernel and BusyBox settings as the build expanded them: patches, browser front end, boot loader, helper program, page code, build scripts and tests"
+    },
+    "BUILD.md": {
+      "title": "How to build and relink everything, where each archive comes from, and how it was checked"
+    },
+    "gcc-objects.txt": {
+      "title": "Which of GCC's own objects are inside each program"
+    }
+  },
+  "components": [
+    {
+      "name": "page-code",
+      "title": "The frame, the offline worker and the page side of the machine",
+      "licences": ["MIT"],
+      "files": ["frame.html", "frame.mjs", "download.mjs", "sw.js", "worker.mjs", "engine.mjs", "vm.mjs", "offline-manifest.json"],
+      "notices": ["licences/MIT.txt"],
+      "source": ["runtime-riscv-source.tar.gz"]
+    },
+    {
+      "name": "emulator",
+      "title": "TinyEMU 2019-12-21 with this project's patches and browser front end, in WebAssembly",
+      "licences": ["MIT"],
+      "files": ["rvemu.wasm", "rvemu.mjs"],
+      "notices": ["licences/tinyemu-MIT.txt", "licences/MIT.txt"],
+      "source": ["tinyemu-2019-12-21.tar.gz", "runtime-riscv-source.tar.gz", "BUILD.md"]
+    },
+    {
+      "name": "emscripten-support",
+      "title": "Support code that Emscripten 3.1.6 puts into the emulator: C library, compiler-rt, memory allocator and JavaScript",
+      "statement": "Its memory allocator, dlmalloc, is in the public domain.",
+      "licences": ["MIT", "NCSA", "Apache-2.0", "LLVM-exception"],
+      "files": ["rvemu.wasm", "rvemu.mjs"],
+      "notices": ["licences/emscripten-copyright.txt", "licences/emscripten-musl-COPYRIGHT.txt", "licences/Apache-2.0-LLVM-exception.txt"],
+      "source": ["emscripten_3.1.6.dfsg.orig.tar.xz", "emscripten_3.1.6.dfsg.orig-Xtypes.tar.xz", "emscripten_3.1.6.dfsg-7.debian.tar.xz", "emscripten_3.1.6.dfsg-7.dsc", "runtime-riscv-source.tar.gz", "BUILD.md"]
+    },
+    {
+      "name": "boot-and-helper",
+      "title": "Boot loader, and the helper program that starts the learner's programs",
+      "licences": ["MIT"],
+      "files": ["machine.gz"],
+      "notices": ["licences/MIT.txt"],
+      "source": ["runtime-riscv-source.tar.gz", "BUILD.md"]
+    },
+    {
+      "name": "linux",
+      "title": "Linux kernel 6.18.70, unchanged, with this project's settings",
+      "licences": ["GPL-2.0-only", "Linux-syscall-note"],
+      "files": ["machine.gz"],
+      "notices": ["licences/linux-COPYING.txt", "licences/GPL-2.0.txt", "licences/Linux-syscall-note.txt"],
+      "source": ["linux-6.18.70.tar.xz", "runtime-riscv-source.tar.gz", "BUILD.md"]
+    },
+    {
+      "name": "busybox",
+      "title": "BusyBox 1.36.1, unchanged, with this project's settings",
+      "licences": ["GPL-2.0-only", "BSD-3-Clause"],
+      "files": ["machine.gz"],
+      "notices": ["licences/busybox-LICENSE.txt", "licences/busybox-ash-BSD.txt"],
+      "source": ["busybox-1.36.1.tar.bz2", "runtime-riscv-source.tar.gz", "BUILD.md"]
+    },
+    {
+      "name": "binutils",
+      "title": "GNU binutils 2.42, unchanged: as, ld and objdump",
+      "licences": ["GPL-3.0-or-later", "LGPL-2.0-or-later", "LGPL-2.1-or-later", "BSD-3-Clause", "Zlib"],
+      "files": ["machine.gz"],
+      "notices": ["licences/GPL-3.0.txt", "licences/LGPL-2.1.txt", "licences/libiberty-BSD.txt", "licences/zlib.txt"],
+      "source": ["binutils-2.42.tar.xz", "runtime-riscv-source.tar.gz", "BUILD.md"]
+    },
+    {
+      "name": "musl",
+      "title": "musl 1.2.4, the C library linked into each program",
+      "licences": ["MIT"],
+      "files": ["machine.gz"],
+      "notices": ["licences/musl-COPYRIGHT.txt"],
+      "source": ["musl-1.2.4.tar.gz", "runtime-riscv-source.tar.gz", "BUILD.md"]
+    },
+    {
+      "name": "gcc-runtime",
+      "title": "Start-up code and helper routines of GCC 13.3.0, linked into each program",
+      "licences": ["GPL-3.0-or-later", "GCC-exception-3.1", "LGPL-2.1-or-later"],
+      "files": ["machine.gz"],
+      "notices": ["licences/GPL-3.0.txt", "licences/GCC-exception-3.1.txt", "licences/LGPL-2.1.txt"],
+      "source": ["gcc-13.3.0.tar.xz", "gcc-13_13.3.0-6ubuntu2.24.04.2.debian.tar.xz", "gcc-13_13.3.0-6ubuntu2.24.04.2.dsc", "gcc-13-cross_14ubuntu4.5.tar.xz", "gcc-13-cross_14ubuntu4.5.dsc", "gcc-objects.txt", "BUILD.md"]
+    },
+    {
+      "name": "saved-machine",
+      "title": "The running machine, saved after it started, with everything that is inside it",
+      "statement": "The same tools make the same bytes again.",
+      "includes": ["boot-and-helper", "linux", "busybox", "binutils", "musl", "gcc-runtime"],
+      "licences": ["MIT"],
+      "files": ["machine.gz", "machine.json"],
+      "notices": ["licences/MIT.txt"],
+      "source": ["runtime-riscv-source.tar.gz", "BUILD.md", "gcc-objects.txt"]
+    }
+  ]
+}

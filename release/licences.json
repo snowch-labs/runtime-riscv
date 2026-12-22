@@ -1,0 +1,17 @@
+{
+  "about": "Each licence identifier a component names, mapped to its text in the version folder. tools/release/inventory.py fails on an identifier missing here or a text missing from the folder. LGPL-2.0-or-later points at version 2.1, which that wording allows and which binutils ships.",
+  "texts": {
+    "Apache-2.0": "licences/Apache-2.0-LLVM-exception.txt",
+    "BSD-3-Clause": "licences/libiberty-BSD.txt",
+    "GCC-exception-3.1": "licences/GCC-exception-3.1.txt",
+    "GPL-2.0-only": "licences/GPL-2.0.txt",
+    "GPL-3.0-or-later": "licences/GPL-3.0.txt",
+    "LGPL-2.0-or-later": "licences/LGPL-2.1.txt",
+    "LGPL-2.1-or-later": "licences/LGPL-2.1.txt",
+    "LLVM-exception": "licences/Apache-2.0-LLVM-exception.txt",
+    "Linux-syscall-note": "licences/Linux-syscall-note.txt",
+    "MIT": "licences/MIT.txt",
+    "NCSA": "licences/emscripten-copyright.txt",
+    "Zlib": "licences/zlib.txt"
+  }
+}
