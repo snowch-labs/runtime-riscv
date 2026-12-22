@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Runs the machine away from the page, so the page stays quick. One request at a
-// time, except "stop", which does not wait for the others.
+// time, except "stop" and some interrupts, which do not wait for the others.
 import {Engine} from './engine.mjs';
 
 // The requests a page may make. INTERFACE.md describes them.
-export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'stop', 'restore', 'exec'];
+export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'interrupt', 'stop', 'restore', 'exec'];
 const base = new URL('.', import.meta.url);
 let engine, starting;
 
@@ -45,7 +45,7 @@ export async function handle(name, data, progress = () => {}) {
 if (typeof WorkerGlobalScope !== 'undefined') {
   let chain = Promise.resolve();
   onmessage = ({data: {id, name, data}}) => {
-    if (name === 'stop') { handle(name).then(reply => postMessage({id, reply})); return; }
+    if (name === 'stop' || engine?.urgent(name)) { handle(name, data).then(reply => postMessage({id, reply})); return; }
     chain = chain.then(async () => {
       try { postMessage({id, reply: await handle(name, data, part => postMessage({id, part}))}); }
       catch (error) { postMessage({id, error: String(error?.message ?? error)}); }

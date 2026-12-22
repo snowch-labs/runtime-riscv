@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: MIT
-// What a lesson can ask of the machine: build a program, run it, step it, and
-// try it with changed register values. No page code here. Tests use it in Node.
-import {VM, REG, Stopped} from './vm.mjs';
+// What a lesson can ask of the machine: build a program, run it, type into it, step
+// it, and try it with changed register values. No page code here. Tests use it in Node.
+import {VM, REG, Stopped, OUTPUT_LIMIT} from './vm.mjs';
 
 const EXIT_CALLS = [93n, 94n];      // exit and exit_group
 const MAX_SOURCE = 48 * 1024;
+const MAX_LINE = 1000;              // bytes in one typed line
+const TURN = 400;                   // how long open, type and more wait before they say "run"
 const now = () => performance.now();
 // A limit in milliseconds. Anything unusable (not a number, endless, negative) counts as not given.
 const usable = (limit, normal) => Number.isFinite(limit) && limit >= 0 ? limit : normal;
+// Typed text as one line: nothing after a line end, no control characters but a tab.
+export function cleanLine(text) {
+  const bytes = new TextEncoder().encode(String(text).replace(/[\r\n][^]*$/, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ''));
+  let end = Math.min(bytes.length, MAX_LINE);
+  while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;       // do not cut a character in two
+  return new TextDecoder().decode(bytes.subarray(0, end));
+}
 const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
 
 export class Engine {
@@ -17,7 +26,7 @@ export class Engine {
   async start() {
     const begin = now();
     const [wasm, packed] = await Promise.all([this.files.wasm(), this.files.packed()]);
-    await this.check(wasm, packed);
+    await this.sameVersion(wasm, packed);
     this.packed = packed;
     this.vm = await VM.create(this.files.factory, {...this.files.options, wasmBinary: wasm});
     const loaded = now();
@@ -26,7 +35,7 @@ export class Engine {
   }
 
   // The saved machine only fits the emulator it was made with. A cache can mix two versions.
-  async check(wasm, packed) {
+  async sameVersion(wasm, packed) {
     if (!globalThis.crypto?.subtle) return;          // browsers have it on https and localhost only
     const {info} = this.files;
     if (await hash(wasm) !== info.emulator || await hash(packed) !== (gzipped(packed) ? info.downloadSha256 : info.sha256))
@@ -40,6 +49,21 @@ export class Engine {
     this.vm.halt = true;
     return {stopped: true};
   }
+
+  // Ctrl+C. It goes to the program that open() started, which may handle it and go on.
+  // Any other request that is running just ends, as with stop().
+  async interrupt({turnMs} = {}) {
+    if (this.busy && !this.session) return {interrupted: this.stop().stopped, ended: true};
+    if (this.pending) {
+      const answer = await this.feedStep(() => this.vm.interrupt());
+      return {interrupted: true, ended: !answer.live, answer};
+    }
+    if (!this.session) return {interrupted: false, ended: true};
+    const answer = await this.turn(turnMs, session => { this.vm.interrupt(); session.asked = false; session.interrupted = true; });
+    return {interrupted: true, ended: !this.session, answer};
+  }
+  // Whether a request must not wait for the one before it.
+  urgent(name) { return name === 'stop' || name === 'interrupt' && this.busy && !this.session; }
 
   // Do one request so that stop() can end it. The program that was running is lost, so
   // the machine is restored and the learner's program is built again. After a stopped
@@ -68,14 +92,14 @@ export class Engine {
     // A server may already have undone the compression.
     if (gzipped(this.packed)) stream = stream.pipeThrough(new DecompressionStream('gzip'));
     await this.vm.restore(stream, this.files.info.size);
-    this.built = null;
+    this.built = this.session = this.pending = null;
   }
 
   async build({source}) {
     return this.work(() => this.doBuild(source), () => ({ok: false, stage: 'stopped', messages: [], out: ''}), {keep: false});
   }
   async doBuild(source) {
-    this.built = null;
+    this.built = this.session = this.pending = null;
     if (new TextEncoder().encode(source).length > MAX_SOURCE) return {ok: false, stage: 'size', messages: [], out: ''};
     const begin = now();
     try { await this.vm.abandon(); } catch { await this.restore(); }
@@ -83,32 +107,41 @@ export class Engine {
       await this.vm.write('program.s', source.endsWith('\n') ? source : source + '\n');
       const as = await this.vm.run('as -g -march=rv64g -mabi=lp64d -mno-relax -o program.o program.s');
       if (as.status) return {ok: false, stage: 'assemble', messages: messages(as.out), out: as.out, ms: now() - begin};
-      const ld = await this.vm.run('ld --no-relax --require-defined=_start -o program program.o');
+      const {ld, code} = await this.link('program');
       if (ld.status) return {ok: false, stage: 'link', messages: messages(ld.out), out: ld.out, ms: now() - begin};
-      const dump = await this.vm.run('objdump -d -l -M no-aliases program');
-      this.built = {source, code: instructions(dump.out)};
-      return {ok: true, messages: messages(as.out), out: as.out + ld.out, ms: now() - begin};
+      this.built = {source, code};
+      return {ok: true, messages: messages(as.out), out: as.out + ld.out, ms: now() - begin,
+        code: Array.from(code, ([address, {line, word, text}]) => ({address, line, word, text}))};
     } catch (error) {
       await this.restore();
       throw error;
     }
   }
 
-  line(pc) { return this.built?.code.get(Number(pc))?.line ?? 0; }
-  atExit() {
-    return this.built.code.get(Number(this.vm.pc()))?.ecall && EXIT_CALLS.includes(this.vm.reg(17));
+  // Make a program from program.o, and list its instructions.
+  async link(file, options = '') {
+    const ld = await this.vm.run(`ld --no-relax --require-defined=_start ${options} -o ${file} program.o`);
+    return {ld, code: ld.status ? null : instructions((await this.vm.run(`objdump -d -l -M no-aliases ${file}`)).out)};
   }
 
-  async load() {
+  line(pc) { return this.code?.get(Number(pc))?.line ?? 0; }
+  atExit() {
+    return this.code.get(Number(this.vm.pc()))?.ecall && EXIT_CALLS.includes(this.vm.reg(17));
+  }
+
+  // Get the program to its first instruction. A program that was still there ends.
+  async load({file = 'program', code = this.built.code} = {}) {
+    this.session = this.pending = null;
     try { await this.vm.abandon(); } catch { await this.recover(); }
-    const stop = await this.vm.debug('./program');
+    const stop = await this.vm.debug('./' + file);
     if (stop.kind !== 'stop') { await this.restore(); throw Error('The program did not start.'); }
+    this.code = code;
     this.steps = 0;
   }
 
   state(extra = {}) {
     const {vm} = this;
-    return {live: vm.live, line: vm.live ? this.line(vm.pc()) : 0, regs: vm.live ? vm.regs() : this.last,
+    return {live: vm.live, line: vm.live ? this.line(vm.pc()) : 0, pc: vm.live ? vm.pc() : null, regs: vm.live ? vm.regs() : this.last,
       out: vm.text(), cut: vm.cut, end: vm.live ? null : vm.end, steps: this.steps, ...extra};
   }
 
@@ -121,38 +154,174 @@ export class Engine {
   // What the page gets when "stop" ended a program.
   ended(extra) { this.vm.live = false; return this.state({...extra, end: {stopped: true}}); }
 
-  // The program stops at every system call, so one wait after another can each be
-  // short. The limit counts from the start of the program over all of them.
   async doRun(limit) {
     await this.load();
-    const {vm} = this, begin = now(), left = () => Math.max(1, limit - (now() - begin));
-    this.last = null;
-    let exited = false, state = 'stopped';
-    while (state === 'stopped') {
-      state = await vm.resume(left(), {calls: true});
-      if (state !== 'stopped') break;
-      if (EXIT_CALLS.includes(vm.reg(17))) { this.last = vm.regs(); exited = true; }
-      else if (now() - begin > limit) { vm.finished({kind: 'timeout'}); break; }
+    const session = this.begin({limit, end: true});
+    await this.drive(session);
+    return this.result(session);
+  }
+
+  // A run of the loaded program. lines: what to type, one for each time it waits. end: then
+  // end its input. used: how long it has run, in milliseconds, waiting for a line left out.
+  begin({limit, lines = [], end = false, maxOutput = Infinity}) {
+    return {limit, lines: [...lines], end, maxOutput, used: 0, typed: [], turns: [], said: 0, letters: new TextDecoder(),
+      calling: false, begun: false, asked: false, interrupted: false, exited: false, regs: null};
+  }
+
+  // Let the program run until it needs a line that is not there (wait), its turn is over
+  // (run), or it ended (exit, time, output). It stops at every system call, so one wait
+  // after another can each be short: the limit counts over all of them.
+  async drive(session, turn = Infinity) {
+    const {vm} = this, start = now(), before = session.used;
+    const spent = () => session.used = before + now() - start;
+    const left = () => Math.max(1, Math.min(session.limit - spent(), turn - (now() - start)));
+    for (;;) {
+      if (session.asked) {
+        if (!session.lines.length && !session.end) return 'wait';
+        session.turns.push(vm.out.length);
+        if (session.lines.length) { const line = session.lines.shift(); session.typed.push(line); vm.input(line + '\n'); }
+        else { session.end = false; vm.endInput(); }
+        session.asked = false;
+      }
+      const state = session.begun ? await vm.follow(left()) :
+        session.calling ? await vm.step(left()) : await vm.resume(left(), {calls: true});
+      session.begun = state === 'waiting' || state === 'running';
+      if (state === 'ended') { spent(); return vm.end.lost ? 'time' : 'exit'; }
+      session.asked = state === 'waiting';
+      if (state === 'stopped') {
+        // Registers are read when the program asks to exit.
+        session.calling = !session.calling;
+        if (session.calling && EXIT_CALLS.includes(vm.reg(17))) { session.regs = vm.regs(); session.exited = true; continue; }
+      }
+      if (vm.out.length >= session.maxOutput) return 'output';
+      if (session.asked) continue;
+      if (spent() >= session.limit) return 'time';
+      if (now() - start >= turn) return 'run';
       await vm.breathe();
-      state = await vm.step(left());
     }
-    const result = this.state({exited, ms: now() - begin});
-    if (vm.end.lost) { result.end = {timeout: true}; await this.finish(); return result; }
+  }
+
+  // The reply for a run that is over. Gets the machine ready again after one that did not end by itself.
+  async result(session) {
+    const {vm} = this, lost = vm.live || vm.end.lost;
+    this.session = null; this.last = session.regs;
+    if (lost) vm.live = false;
+    const result = this.state({exited: session.exited, ms: Math.round(session.used)});
+    if (lost) { result.end = {timeout: true}; await this.finish(); return result; }
     // It crashed: step a second run to find where.
-    if (vm.end.signal) Object.assign(result, await this.findCrash());
+    if (vm.end.signal && !session.interrupted) Object.assign(result, await this.findCrash(session.typed));
     return result;
   }
 
-  async findCrash() {
+  // Type the same lines again, and step until the program stops.
+  async findCrash(typed) {
     await this.load();
-    const {vm} = this;
+    const {vm} = this, lines = [...typed], begin = now();
     for (let n = 0; n < 200000 && vm.live; n++) {
       if (n % 256 === 0) await vm.breathe();
+      if (now() - begin > 5000) break;
       const pc = vm.pc(), regs = vm.regs();
-      if (await vm.step(1000) !== 'stopped') return {crash: {line: this.line(pc), past: !this.built.code.has(Number(pc)), address: pc}, regs};
+      const state = await this.stepWith(lines, 1000);
+      if (state === 'running') break;
+      if (state === 'ended') return {crash: {line: this.line(pc), past: !this.code.has(Number(pc)), address: pc}, regs};
     }
-    try { await vm.abandon(); } catch { await this.restore(); }
+    try { await vm.abandon(); } catch { await this.recover(); }
     return {};
+  }
+  // One instruction. When it waits for a line, type the next one, or end the input.
+  async stepWith(lines, limit) {
+    let state = await this.vm.step(limit);
+    while (state === 'waiting') {
+      if (lines.length) this.vm.input(lines.shift() + '\n'); else this.vm.endInput();
+      state = await this.vm.follow(limit);
+    }
+    return state;
+  }
+
+  // Start the built program so that the page can type into it. The time it waits for a line
+  // does not count. This and type, more, end and close give an answer:
+  // {state, status, ms, out}, with out only what is new, and more when the program is over.
+  async open({seconds = 10, turnMs} = {}) {
+    this.needsProgram();
+    return this.work(async () => {
+      await this.load();
+      this.session = this.begin({limit: usable(seconds * 1000, 10000), maxOutput: OUTPUT_LIMIT});
+      return this.answer(this.session, await this.drive(this.session, usable(turnMs, TURN)));
+    }, () => this.cut());
+  }
+  // The answer when "stop" ended the program.
+  cut() {
+    const {session} = this;
+    this.session = null; this.vm.live = false;
+    return {state: 'stop', status: 137, ms: Math.round(session?.used ?? 0), out: session ? this.news(session) : ''};
+  }
+  news(session) {
+    const text = this.vm.out.slice(session.said);
+    session.said = this.vm.out.length;
+    return session.letters.decode(Uint8Array.from(text, c => c.charCodeAt(0)), {stream: true});
+  }
+  async answer(session, state) {
+    const answer = {state, status: 0, ms: Math.round(session.used), out: this.news(session)};
+    if (state === 'wait' || state === 'run') return answer;
+    const {end, regs, exited, crash} = await this.result(session);
+    return {...answer, status: state === 'exit' ? end.status ?? 128 + end.signal : 137, regs, exited, ...(crash && {crash})};
+  }
+  // Do something to the program that open() started, then listen to it for a while.
+  async turn(turnMs, first) {
+    const {session} = this;
+    if (!session) return {state: 'gone', status: 0, ms: 0, out: ''};
+    return this.work(async () => {
+      first(session);
+      return this.answer(session, await this.drive(session, usable(turnMs, TURN)));
+    }, () => this.cut());
+  }
+  // One line and Enter. A program that is not reading yet gets it when it does.
+  // While a step waits for a line, the reply is the state after that step.
+  async type({line = '', turnMs} = {}) {
+    const text = cleanLine(line);
+    if (this.pending) return this.feedStep(() => this.vm.input(text + '\n'));
+    return this.turn(turnMs, session => session.lines.push(text));
+  }
+  // End the input, as Ctrl+D does.
+  async end({turnMs} = {}) {
+    if (this.pending) return this.feedStep(() => this.vm.endInput());
+    return this.turn(turnMs, session => { session.end = true; });
+  }
+  async more({turnMs} = {}) { return this.turn(turnMs, () => {}); }
+  // End the program. It stays built.
+  async close() {
+    const {session} = this;
+    if (!session && !this.pending) return {state: 'gone', status: 0, ms: 0, out: ''};
+    return this.work(async () => {
+      try { await this.vm.abandon(); } catch { await this.recover(); }
+      this.pending = null;
+      return this.cut();
+    }, () => this.cut());
+  }
+
+  // Run the program once for each set of lines, {lines, end}. Each line is typed when the
+  // program waits for it, never before, so turns says what it printed before each one.
+  async check({sets, seconds = 10, outputMax = 4096}) {
+    this.needsProgram();
+    const results = [];
+    const rest = state => { while (results.length < sets.length) { results.push({state, status: 0, ms: 0, out: '', err: '', turns: ['']}); state = 'skip'; } return results; };
+    return this.work(async () => {
+      for (const {lines = [], end = false} of sets) {
+        await this.load();
+        const session = this.begin({limit: usable(seconds * 1000, 10000), lines: lines.map(cleanLine), end, maxOutput: outputMax});
+        let state = await this.drive(session);
+        const raw = this.vm.out, marks = [0, ...session.turns, raw.length];
+        const text = part => new TextDecoder().decode(Uint8Array.from(part, c => c.charCodeAt(0)));
+        const turns = marks.slice(1).map((mark, i) => text(raw.slice(marks[i], mark)));
+        const waited = state === 'wait';               // it asks for more than the set gives
+        if (waited) { try { await this.vm.abandon(); } catch { await this.recover(); } }
+        const done = waited ? {status: 137, regs: null, exited: false} : await this.answer(session, state);
+        results.push({state, status: done.status, ms: Math.round(session.used), out: text(raw), err: '', turns,
+          regs: done.regs, exited: done.exited, ...(done.crash && {crash: done.crash})});
+        if (state === 'time') break;                    // one loop that never ends is enough
+      }
+      return rest('skip');
+    }, () => rest('stop'));
   }
 
   // Run a finished RV64 Linux program (the bytes of an ELF file) and give its output. The comparison with QEMU uses it.
@@ -161,34 +330,53 @@ export class Engine {
   }
   async doExec(file, limit) {
     try { await this.vm.abandon(); } catch { await this.restore(); }
-    this.built = null;
+    this.built = this.session = this.pending = null;
     await this.vm.write('program', file);
     try { return {out: (await this.vm.run('./program', {limit})).out, end: this.vm.end}; }
     catch (error) { if (error instanceof Stopped) throw error; await this.restore(); return {out: '', end: {timeout: true}}; }
   }
 
-  // Step one instruction. The first call loads the program.
+  // Step one instruction. The first call loads the program. When the instruction waits for
+  // a line, the state says so (waiting), and type() or end() finishes the step.
   async step({restart = false} = {}) {
     this.needsProgram();
     return this.work(() => this.doStep(restart), () => this.ended({ran: this.ran ?? 0, exited: false, changed: []}));
   }
   async doStep(restart) {
-    if (restart || !this.vm.live) { await this.load(); this.last = null; }
+    if (this.pending && !restart) return this.stepWaits();
+    if (restart || !this.vm.live || this.session) { await this.load(); this.last = null; }
     const {vm} = this, pc = vm.pc(), before = vm.regs(), ran = this.ran = this.line(pc), exited = this.atExit();
-    const result = await vm.step(5000);
+    this.pending = {pc, before, ran, exited};
+    return this.endStep(await vm.step(5000));
+  }
+  // While it waits, Linux has the registers. Show them as they were before the step.
+  stepWaits() {
+    const {pc, before, ran} = this.pending;
+    return {...this.state({ran, exited: false, changed: []}), line: ran, pc, regs: before, waiting: true};
+  }
+  async feedStep(feed) {
+    return this.work(async () => { feed(); return this.endStep(await this.vm.follow(5000)); },
+      () => this.ended({ran: this.ran ?? 0, exited: false, changed: []}));
+  }
+  async endStep(result) {
+    if (result === 'waiting') return this.stepWaits();
+    const {vm} = this, {pc, before, ran, exited} = this.pending;
+    this.pending = null;
     this.steps++;
     if (result !== 'stopped') this.last = before;
-    if (vm.end?.lost && !vm.live) { const state = this.state({ran, end: {timeout: true}}); await this.finish(); return state; }
+    if (result === 'running' || vm.end?.lost && !vm.live) { vm.live = false; const state = this.state({ran, end: {timeout: true}}); await this.finish(); return state; }
     const after = this.state().regs;
     return this.state({ran, exited, changed: REG.map((_, i) => i).filter(i => after[i] !== before[i]),
-      ...(vm.live || exited || !vm.end.signal ? {} : {crash: {line: ran, past: !this.built.code.has(Number(pc)), address: pc}})});
+      ...(vm.live || exited || !vm.end.signal ? {} : {crash: {line: ran, past: !this.code.has(Number(pc)), address: pc}})});
   }
 
   // Run the built program several times under changed conditions. Each trial:
   //   start: a number. Fill the registers with other values before the first
   //          instruction, as Linux may leave them.
-  //   change: {register, from, to}. Each time that register becomes "from", put
-  //          "to" there. {any: true, from, to}: only the first time any register does.
+  //   changes: a list of {register, from, to}. The first time that register holds
+  //          "from", put "to" there. Without "register": the first register that does.
+  //   address: where the program goes in memory.
+  //   lines: what to type, one line each time the program waits. Then its input ends.
   // The caller compares the registers at the exit request with what they should be.
   async trials({trials, limit, maxSteps = 300000}) {
     this.needsProgram();
@@ -198,27 +386,53 @@ export class Engine {
   }
   async doTrials(results, trials, limit, maxSteps) {
     for (const trial of trials) {
-      await this.load();
+      const built = this.built;
+      let program;
+      if (trial.address !== undefined) {
+        // Linked again, at another place. Everything else about it stays the same.
+        try { await this.vm.abandon(); } catch { await this.recover(); }
+        const address = Number(trial.address);
+        if (!Number.isInteger(address) || address % 4096 || address < 0x10000 || address >= 0x40000000) throw Error('address must be a multiple of 4096, from 0x10000 to 0x3ffff000.');
+        const {ld, code} = await this.link('moved', '-Ttext-segment=0x' + address.toString(16));
+        if (ld.status) throw Error('The program cannot go there: ' + ld.out);
+        program = {file: 'moved', code};
+      }
+      await this.load(program);
       const {vm} = this, begin = now();
       if (trial.start !== undefined) for (let i = 1; i < 32; i++) if (i !== 2) vm.setReg(i, trial.start + i * 37);
-      const {change} = trial;
-      const index = change && !change.any ? REG.indexOf(change.register) : -1;
-      const from = change && BigInt.asUintN(64, BigInt(change.from));
+      const lines = (trial.lines ?? []).map(cleanLine), entry = vm.pc();
+      const todo = (trial.changes ?? []).map(({register, from, to}) => {
+        const index = register === undefined ? 0 : REG.indexOf(register);
+        if (register !== undefined && index < 1) throw Error(`There is no register "${register}" to change.`);
+        return {index, from: BigInt.asUintN(64, BigInt(from)), to};
+      });
       let regs = null, changed = 0, steps = 0;
       while (vm.live && steps < maxSteps) {
         if (this.atExit()) { regs = vm.regs(); await vm.resume(1000); break; }
-        if (!vm.stepNow() && vm.live) await vm.settle(limit);
+        const quick = vm.stepNow();
+        if (!quick) {
+          let state = await vm.follow(limit);
+          while (state === 'waiting') {
+            if (lines.length) vm.input(lines.shift() + '\n'); else vm.endInput();
+            state = await vm.follow(limit);
+          }
+          if (state === 'running') break;
+        }
         steps++;
         if (!vm.live) break;
-        if (index > 0) { if (vm.reg(index) === from) { vm.setReg(index, change.to); changed++; } }
-        else if (change && !changed) {
-          for (let i = 1; i < 32; i++) if (i !== 2 && vm.reg(i) === from) { vm.setReg(i, change.to); changed++; break; }
+        for (let n = 0; n < todo.length; n++) {
+          const {index, from, to} = todo[n];
+          let found = index && vm.reg(index) === from ? index : 0;
+          if (!index) for (let i = 1; i < 32 && !found; i++) if (i !== 2 && vm.reg(i) === from) found = i;
+          if (found) { vm.setReg(found, to); changed++; todo.splice(n--, 1); }
         }
-        if (steps % 256 === 0) { await vm.breathe(); if (now() - begin > limit) break; }
+        if (!quick || steps % 256 === 0) { await vm.breathe(); if (now() - begin > limit) break; }
       }
-      const result = {regs, changed, steps, out: vm.text(), end: vm.live ? {timeout: true} : vm.end.lost ? {timeout: true} : vm.end};
+      const result = {regs, changed, steps, entry, out: vm.text(),
+        end: !vm.live && !vm.end.lost ? vm.end : steps >= maxSteps ? {steps} : {timeout: true}};
       results.push(result);
-      if (result.end.timeout) await this.recover();
+      if (result.end.steps) { try { await vm.abandon(); } catch { await this.recover(built); } }
+      else if (result.end.timeout) await this.recover(built);
     }
     return results;
   }
@@ -238,15 +452,16 @@ export function messages(text) {
   return list;
 }
 
-// Each instruction's address, source line and whether it is a system call.
+// Each instruction by its address: source line, the word in memory, the assembler's text for
+// it, and whether it is a system call.
 export function instructions(text) {
   const code = new Map();
   let line = 0;
   for (const row of text.split('\n')) {
     const source = /program\.s:(\d+)/.exec(row);
     if (source) { line = Number(source[1]); continue; }
-    const at = /^\s*([0-9a-f]+):\s+[0-9a-f]+\s+(\S+)/.exec(row);
-    if (at) code.set(parseInt(at[1], 16), {line, ecall: at[2] === 'ecall'});
+    const at = /^\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(\S.*)$/.exec(row);
+    if (at) code.set(parseInt(at[1], 16), {line, word: parseInt(at[2], 16), text: at[3].replace(/\s+#.*$/, '').trim().replace(/\s+/g, ' '), ecall: /^ecall\b/.test(at[3])});
   }
   return code;
 }

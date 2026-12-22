@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import {Engine} from '../runtime/js/engine.mjs';
 import {open} from './machine.mjs';
 import {REQUESTS} from '../runtime/js/worker.mjs';
+import {sourceText} from '../runtime/tools/site.mjs';
 import {GROUPS, NOT_COMPARED} from './qemu/groups.mjs';
 
 const read = name => fs.readFileSync(new URL('../' + name, import.meta.url), 'utf8');
@@ -116,10 +117,10 @@ test('stop ends each other request, and says so when there is none', async () =>
   await build(wrap('1: j 1b'));
   const trials = await soon(machine.trials({trials: [{}, {}], limit: 20000, maxSteps: 1e9}), 300);
   assert.deepEqual([trials.length, trials[0].end], [1, {stopped: true}]);
-  // The first getrandom takes many seconds, as INTERFACE.md says.
-  await build(wrap('la a0, room', 'li a1, 8', 'li a2, 0', 'li a7, 278', 'ecall') + '.bss\nroom: .dword 0\n');
+  // One step that takes for ever: the program waits for a child that never ends.
+  await build(wrap('li a7, 220', 'li a0, 17', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a4, 0', 'ecall', '1: beqz a0, 1b', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a7, 260', 'ecall'));
   let step = await machine.step({restart: true});
-  while (step.regs[17] !== 278n) step = await machine.step({});
+  while (step.regs[17] !== 260n) step = await machine.step({});
   step = await soon(machine.step({}), 300);
   assert.deepEqual([step.live, step.end], [false, {stopped: true}]);
   const stopped = await soon(machine.build({source: wrap(...Array(3000).fill('addi t0, t0, 1'))}), 5);
@@ -193,6 +194,157 @@ test('a program that changes the terminal does not disturb the next one', async 
   await build(wrap(...PRINT) + TEXT);
   await next(); await next();
 });
+
+// Programs that read. ECHO writes back each line that it reads, until its input ends.
+const READ = ['li a0, 0', 'la a1, room', 'li a2, 64', 'li a7, 63', 'ecall'], ROOM = '.bss\nroom: .zero 64\n';
+const ECHO = wrap('1:', ...READ, 'blez a0, 2f', 'mv a2, a0', 'li a0, 1', 'la a1, room', 'li a7, 64', 'ecall', 'j 1b', '2: li s1, 7') + ROOM;
+const brief = ({state, status, out}) => [state, status, out];
+test('open, type and end: a program reads one line at a time', async () => {
+  await build(ECHO);
+  assert.deepEqual(brief(await machine.open()), ['wait', 0, '']);
+  assert.deepEqual(brief(await machine.type({line: 'caf\u00e9'})), ['wait', 0, 'caf\u00e9\n']);
+  assert.deepEqual(brief(await machine.type({line: ''})), ['wait', 0, '\n']);
+  assert.deepEqual(brief(await machine.type({line: 'one\ntwo\x03'})), ['wait', 0, 'one\n']);      // a line is one line
+  const done = await machine.end();
+  assert.deepEqual([...brief(done), done.exited, done.regs[9]], ['exit', 0, '', true, 7n]);
+  for (const request of ['type', 'more', 'end', 'close']) assert.deepEqual(brief(await machine[request]({})), ['gone', 0, ''], request);
+  // The program is still built, and run gives it no input.
+  assert.deepEqual((await machine.run()).end, {status: 0});
+});
+test('a line of 1000 bytes arrives whole, and a longer one is cut between letters', async () => {
+  await build(wrap('1:', 'li a0, 0', 'la a1, room', 'li a2, 2000', 'li a7, 63', 'ecall', 'mv s1, a0') + '.bss\nroom: .zero 2000\n');
+  for (const [line, got] of [['x'.repeat(1000), 1001n], ['x'.repeat(3000), 1001n], ['x' + '\u00e9'.repeat(900), 1000n]]) {
+    await machine.open();
+    assert.equal((await machine.type({line})).regs[9], got);
+  }
+});
+test('readv waits too', async () => {
+  await build(wrap('li a0, 0', 'la a1, parts', 'li a2, 1', 'li a7, 65', 'ecall', 'lbu s1, room') + ROOM + '.data\n.balign 8\nparts: .dword room, 64\n');
+  assert.equal((await machine.open()).state, 'wait');
+  assert.equal((await machine.type({line: 'r'})).regs[9], 114n);
+});
+test('a line typed too early waits until the program reads', async () => {
+  await build(wrap('li s0, 60000000', '1: addi s0, s0, -1', 'bnez s0, 1b', ...READ, 'lbu s1, room', ...READ, 'lbu s2, room') + ROOM);
+  let answer = await machine.open({turnMs: 20});
+  assert.equal(answer.state, 'run');
+  answer = await machine.type({line: 'A', turnMs: 20});
+  answer = await machine.type({line: 'B', turnMs: 20});
+  while (answer.state === 'run') answer = await machine.more();
+  assert.deepEqual([answer.state, answer.regs[9], answer.regs[18]], ['exit', 65n, 66n]);
+});
+test('waiting for the learner does not count towards the limit, running does', async () => {
+  await build(wrap(...READ, '1: j 1b') + ROOM);
+  await machine.open({seconds: 1});
+  await new Promise(done => setTimeout(done, 1500));
+  let answer = await machine.type({line: 'go'});
+  assert.equal(answer.state, 'run');
+  await new Promise(done => setTimeout(done, 1000));                 // nor does the time between two requests
+  answer = await machine.more();
+  assert.equal(answer.state, 'run');
+  answer = await machine.more({turnMs: 3000});
+  assert.deepEqual([answer.state, answer.status, answer.exited], ['time', 137, false]);
+  assert.ok(answer.ms >= 1000 && answer.ms < 1500, String(answer.ms));
+});
+test('a program that prints without end stops at the output limit', async () => {
+  await build(wrap('1:', ...PRINT, 'j 1b') + TEXT);
+  let answer = await machine.open(), size = answer.out.length;
+  while (answer.state === 'run') { answer = await machine.more(); size += answer.out.length; }
+  assert.deepEqual([answer.state, size], ['output', 65536]);
+});
+// A handler for Ctrl+C that adds 1 to s2.
+const HANDLE = ['li a0, 2', 'la a1, action', 'li a2, 0', 'li a3, 8', 'li a7, 134', 'ecall'];
+const HANDLER = '.data\n.balign 8\naction: .dword handler, 0, 0\n.text\nhandler: la t0, count\n ld t1, 0(t0)\n addi t1, t1, 1\n sd t1, 0(t0)\n ret\n.bss\n.balign 8\ncount: .dword 0\n';
+test('interrupt ends a program that waits or runs, and one that handles it goes on', async () => {
+  assert.deepEqual(await machine.interrupt(), {interrupted: false, ended: true});
+  for (const lines of [READ, ENDLESS.getpid, ENDLESS['nothing in it']]) {
+    await build(wrap(...lines) + ROOM);
+    await machine.open({turnMs: 50});
+    const {interrupted, ended, answer} = await machine.interrupt();
+    assert.deepEqual([interrupted, ended, answer.state, answer.status, answer.crash], [true, true, 'exit', 130, undefined]);
+  }
+  await build(wrap(...HANDLE, '1:', ...READ, 'ld s2, count', 'li t0, -4', 'beq a0, t0, 1b') + ROOM + HANDLER);
+  assert.equal((await machine.open()).state, 'wait');
+  for (let n = 0; n < 2; n++) {
+    const {ended, answer} = await machine.interrupt();
+    assert.deepEqual([ended, answer.state], [false, 'wait']);
+  }
+  assert.equal((await machine.type({line: 'x'})).regs[18], 2n);
+});
+test('close ends a program that waits or runs, and it stays built', async () => {
+  for (const lines of [READ, ENDLESS.getpid, ENDLESS['nothing in it']]) {
+    await build(wrap(...lines) + ROOM);
+    await machine.open({turnMs: 50});
+    assert.deepEqual(brief(await machine.close()), ['stop', 137, '']);
+    assert.equal((await machine.step({restart: true})).live, true);
+  }
+});
+test('interrupt ends any other request at once', async () => {
+  await build(wrap('1: j 1b'));
+  const run = machine.run({limit: 5000});
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(machine.urgent('interrupt'), true);
+  assert.deepEqual(await machine.interrupt(), {interrupted: true, ended: true});
+  assert.deepEqual((await run).end, {stopped: true});
+  assert.equal(machine.urgent('interrupt'), false);
+});
+test('a step that reads waits for a line, and shows the registers from before', async () => {
+  await build(wrap(...READ, 'lbu s1, room') + ROOM);
+  let state = await machine.step({restart: true});
+  while (state.regs[17] !== 63n) state = await machine.step();
+  for (let n = 0; n < 2; n++) {
+    const waits = await machine.step();
+    assert.deepEqual([waits.waiting, waits.live, waits.ran, waits.changed, waits.regs], [true, true, 7, [], state.regs]);
+  }
+  state = await machine.type({line: 'hi'});
+  assert.deepEqual([state.waiting, state.live, state.ran, state.line, state.changed, state.regs[10]], [undefined, true, 7, 8, [10], 3n]);
+  while (state.live) state = await machine.step();
+  assert.equal(state.regs[9], 104n);
+  // Ctrl+C and a new start both end one that waits.
+  while (!(state = await machine.step({})).waiting);
+  assert.deepEqual((await machine.interrupt()).answer.end, {signal: 2});
+  while (!(state = await machine.step({})).waiting);
+  assert.equal((await machine.step({restart: true})).steps, 1);
+});
+test('finds the line of a crash that needs input', async () => {
+  await build(wrap(...READ, 'lbu t0, room', 'li t1, 66', 'bne t0, t1, 1f', 'ld t2, 0(x0)', '1:', ...READ) + ROOM);
+  await machine.open();
+  const answer = await machine.type({line: 'B'});
+  assert.deepEqual([answer.state, answer.status, answer.crash.line], ['exit', 139, 11]);
+});
+test('check runs the program once for each set of lines', async () => {
+  await build(ECHO);
+  const sets = [{lines: ['a', 'b'], end: true}, {lines: ['c']}, {lines: [], end: true}];
+  const results = await machine.check({sets});
+  assert.deepEqual(results.map(result => [result.state, result.status, result.out, result.turns]),
+    [['exit', 0, 'a\nb\n', ['', 'a\n', 'b\n', '']], ['wait', 137, 'c\n', ['', 'c\n']], ['exit', 0, '', ['', '']]]);
+  assert.equal(results[0].regs[9], 7n);
+  await build(wrap(...READ, 'beqz a0, 2f', '1: j 1b', '2:') + ROOM);
+  assert.deepEqual((await machine.check({seconds: 1, sets: [{lines: [], end: true}, {lines: ['x']}, {lines: []}]})).map(result => result.state), ['exit', 'time', 'skip']);
+  setTimeout(() => machine.interrupt(), 300);
+  assert.deepEqual((await machine.check({sets: [{lines: ['x']}, {lines: []}]})).map(result => result.state), ['stop', 'skip']);
+});
+test('a trial can type lines', async () => {
+  await build(wrap(...READ, 'lbu s1, room', ...READ, 'mv s2, a0') + ROOM);
+  const [one, none] = await machine.trials({trials: [{lines: ['q']}, {}]});
+  assert.deepEqual([one.regs[9], one.regs[18], none.regs[9]], [113n, 0n, 0n]);
+});
+test('getrandom and /dev/urandom answer at once, with the same bytes after each fresh start', async () => {
+  const ask = ['la a0, room', 'li a1, 8', 'li a2, 0', 'li a7, 278', 'ecall'], seen = [];
+  await build(wrap(...ask, 'mv s1, a0', 'ld s2, room') + ROOM);
+  for (let n = 0; n < 2; n++) {
+    await machine.recover();
+    const done = await machine.run({limit: 1000});
+    assert.deepEqual([done.end, done.regs[9]], [{status: 0}, 8n]);
+    seen.push(done.regs[18]);
+  }
+  assert.ok(seen[0] !== 0n && seen[0] === seen[1]);
+});
+test('Linux holds the addresses of its source', async () => {
+  // Any program can read them: open the file, read it, print it.
+  await build(wrap('li a0, -100', 'la a1, name', 'li a2, 0', 'li a7, 56', 'ecall', 'la a1, room', 'li a2, 1000', 'li a7, 63', 'ecall', 'mv a2, a0', 'li a0, 1', 'li a7, 64', 'ecall') +
+    '.data\nname: .asciz "/usr/share/doc/runtime-riscv/SOURCE.txt"\n.bss\nroom: .zero 1000\n');
+  assert.equal((await machine.run()).out, sourceText);
+});
 test('refuses files of different versions', async () => {
   const {files} = machine;
   await assert.rejects(new Engine({...files, info: {...files.info, emulator: '0'.repeat(64)}}).start(), /different versions/);
@@ -200,7 +352,61 @@ test('refuses files of different versions', async () => {
 });
 test('trials change what they say', async () => {
   await build(wrap('addi t0, x0, 3', 'addi t1, t0, 1'));
-  const [plain, other, changed, any] = await machine.trials({trials: [{}, {start: 1000}, {change: {register: 't0', from: 3, to: 5}}, {change: {any: true, from: 4, to: 9}}]});
+  const [plain, other, changed, any] = await machine.trials({trials: [{}, {start: 1000}, {changes: [{register: 't0', from: 3, to: 5}]}, {changes: [{from: 4, to: 9}]}]});
   assert.deepEqual([plain, other, changed, any].map(result => [result.regs[5], result.regs[6]]), [[3n, 4n], [3n, 4n], [5n, 6n], [3n, 9n]]);
   assert.notEqual(other.regs[28], 0n);
+  assert.deepEqual([plain, other, changed, any].map(result => result.changed), [0, 0, 1, 1]);
+});
+test('a trial makes several changes, each one once', async () => {
+  // Lesson 2.13: the loop brings t1 back to 3, and that must stay.
+  await build(wrap('li t0, 3', 'li t1, 7', 'li t2, 0', '1: add t2, t2, t1', 'addi t0, t0, -1', 'bnez t0, 1b', 'li t0, 3'));
+  const [both, none] = await machine.trials({trials: [{changes: [{register: 't0', from: 3, to: 4}, {register: 't1', from: 7, to: -5}]}, {changes: [{register: 't3', from: 3, to: 4}]}]});
+  assert.deepEqual([both.regs[5], both.regs[7], both.changed], [3n, BigInt.asUintN(64, -20n), 2]);
+  assert.deepEqual([none.regs[7], none.changed], [21n, 0]);
+  await assert.rejects(machine.trials({trials: [{changes: [{register: 'x9', from: 1, to: 2}]}]}), /no register "x9"/);
+  assert.equal((await machine.run()).regs[5], 3n);
+});
+test('a trial can put the program at another address (lesson 3.6)', async () => {
+  const at = 0x400000;
+  for (const [fix, right] of [['addi t1, t0, 0', true], ['la t1, _start', true], ['li t1, 0x100b0', false]]) {
+    const built = await build(wrap('auipc t0, 0', fix));
+    const [first, moved, again] = await machine.trials({trials: [{}, {address: at}, {}]});
+    assert.equal(first.entry, BigInt(built.code[0].address));
+    assert.deepEqual([first.regs[5], first.regs[6]], [first.entry, first.entry], 'right for the first place: ' + fix);
+    assert.ok(moved.entry >= BigInt(at) && moved.entry < BigInt(at + 4096));
+    assert.equal(moved.regs[5], moved.entry);
+    assert.equal(moved.regs[6] === moved.entry, right, fix);
+    assert.deepEqual([again.entry, moved.end], [first.entry, {status: 0}]);
+  }
+  await assert.rejects(machine.trials({trials: [{address: 5}]}), /multiple of 4096/);
+  assert.equal((await machine.run()).exited, true);
+});
+test('a trial stops after maxSteps and says so', async () => {
+  await build(wrap('1: j 1b'));
+  const begin = performance.now(), [endless] = await machine.trials({trials: [{}], maxSteps: 20000});
+  assert.deepEqual([endless.end, endless.steps, endless.regs], [{steps: 20000}, 20000, null]);
+  assert.ok(performance.now() - begin < 1500);
+  await build(wrap('li t0, 8'));
+  assert.equal((await machine.run()).regs[5], 8n);
+});
+test('build lists the real instructions, and a step does one of them', async () => {
+  const built = await build(wrap('li t0, 4097', 'add t2, t0, t1'));
+  assert.deepEqual(built.code.slice(0, 3).map(({line, word, text}) => [line, word, text]),
+    [[3, 0x000012b7, 'lui t0,0x1'], [3, 0x0012829b, 'addiw t0,t0,1'], [4, 0x006283b3, 'add t2,t0,t1']]);
+  let state = await machine.step({restart: true});
+  assert.deepEqual([state.ran, state.line, state.pc, state.regs[5]], [3, 3, BigInt(built.code[1].address), 4096n]);
+  state = await machine.step();
+  assert.deepEqual([state.ran, state.line, state.regs[5]], [3, 4, 4097n]);
+});
+test('a trial keeps its limit when single steps are slow', async () => {
+  // Each step starts one more process, and all of them do the same.
+  await build(wrap('1: li a7, 220', 'li a0, 17', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a4, 0', 'ecall', 'j 1b'));
+  const begin = performance.now(), [trial] = await machine.trials({trials: [{}], limit: LIMIT}), took = performance.now() - begin;
+  assert.ok(trial.end.timeout || trial.end.signal, JSON.stringify(trial.end));
+  assert.ok(took < LIMIT + 2 * TOLERANCE, `took ${Math.round(took)} ms`);
+});
+test('input is not a place to write to', async () => {
+  await build(wrap(...PRINT.map(line => line === 'li a0, 1' ? 'li a0, 0' : line), 'mv s1, a0') + TEXT);
+  const done = await machine.run();
+  assert.deepEqual([done.out, done.regs[9]], ['', BigInt.asUintN(64, -9n)]);
 });
