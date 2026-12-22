@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: MIT
+// node manifest.mjs sources.json SOURCEDIR: writes SOURCES.json and SOURCES.md there.
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+const [, , pins, dir] = process.argv;
+const {sources} = JSON.parse(fs.readFileSync(pins));
+const own = fs.readFileSync(dir + '/riscv-runtime-source.tar.gz');
+const rows = [...sources, {name: 'riscv-runtime', version: 'this release', licence: 'MIT', verified: 'own', confirmed: 'Made from the tagged commit.', part: 'Our patches, boot loader, helper, page code, settings, build scripts and tests',
+  file: 'riscv-runtime-source.tar.gz', url: null, size: own.length, sha256: createHash('sha256').update(own).digest('hex'), licences: ['MIT.txt']}]
+  .map(({build, ...row}) => row);
+for (const row of rows) if (fs.statSync(dir + '/' + row.file).size !== row.size) throw Error(row.file + ' has the wrong size');
+const total = rows.reduce((sum, row) => sum + row.size, 0);
+fs.writeFileSync(dir + '/SOURCES.json', JSON.stringify({total, sources: rows}, null, 2) + '\n');
+fs.writeFileSync(dir + '/SOURCES.md', `# Source for the RISC-V runtime
+
+Everything needed to rebuild the files the page loads. Start with \`riscv-runtime-source.tar.gz\`:
+put the other archives in a folder called \`downloads\` beside its \`runtime\` folder and run \`runtime/build.sh\`.
+
+| Name | Version | Licence | File | Bytes | SHA-256 | From | How it was checked |
+|---|---|---|---|---|---|---|---|
+${rows.map(r => `| ${r.name} | ${r.version} | ${r.licence} | \`${r.file}\` | ${r.size.toLocaleString('en')} | \`${r.sha256}\` | ${r.url ?? 'This project'} | ${r.confirmed} |`).join('\n')}
+
+Total: ${total.toLocaleString('en')} bytes.
+
+Each archive is the publisher's own file. \`runtime/tools/verify-sources.mjs\` repeats the checks in the last column.
+Our patches are applied to TinyEMU only.
+
+\`gcc-objects.txt\` lists the few GCC objects inside each program. Ubuntu's \`gcc-13\` and \`gcc-13-cross\` packages
+built the compiler from the GCC archive above; their packaging and patches are the four \`gcc-13\` files. None of those
+patches changes the source of the objects in the list. Ubuntu's \`.dsc\` file names a wrapper archive,
+\`gcc-13_13.3.0.orig.tar.gz\`. It holds this same GCC archive and newlib, which is not used here.
+`);
+console.log(`${rows.length} files, ${total} bytes`);

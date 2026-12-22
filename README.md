@@ -1,23 +1,108 @@
 # runtime-riscv
 
-A RISC-V Linux runtime that runs in the browser, for courses in the
-snowch-labs organisation.
+A small RISC-V Linux system that runs in the browser. Courses use it to assemble,
+run and step through RISC-V programs. The page gets registers, output and
+messages. It does not see Linux or the emulator.
 
-This repository is being set up. It has no runtime yet and no release.
+Nothing is released yet.
 
-## What it will hold
+## What is inside
 
-- An emulator for a 64-bit RISC-V machine, built from pinned source.
-- A small Linux system with an assembler and linker.
-- The build scripts, the tests, and a check that compares the emulator
-  with a second emulator.
-- For every release: the complete source of each part, and its licence.
+| Part | Version | Licence |
+|---|---|---|
+| TinyEMU, with our patches | 2019-12-21 | MIT |
+| Boot loader, helper program, page code | this repository | MIT |
+| Linux | 6.18.70 | GPL-2.0-only with the system call note |
+| BusyBox | 1.36.1 | GPL-2.0-only |
+| GNU binutils: as, ld, objdump | 2.42 | GPL-3.0-or-later |
+| musl | 1.2.4 | MIT |
+| GCC start-up code and helper routines | 13.3.0 | GPL-3.0-or-later with the Runtime Library Exception; parts LGPL-2.1-or-later with a linking exception |
 
-Nothing is built or published from here until that work has been
-reviewed.
+The build adds small support routines from Emscripten 3.1.6 (MIT, NCSA, and
+Apache-2.0 with the LLVM exception). The licence texts are in `licences/`.
+
+## What is where
+
+| Path | What |
+|---|---|
+| `runtime/build.sh` | From the pinned archives to the files a page loads |
+| `runtime/sources.json` | Every archive: address, size, SHA-256, and how it was checked |
+| `runtime/tinyemu/` | Our patches, in order, and our front end for the browser |
+| `runtime/firmware/`, `runtime/guest/` | Boot loader, helper program, kernel and BusyBox settings |
+| `runtime/js/` | The page's side. [INTERFACE.md](runtime/js/INTERFACE.md) is what lessons rely on |
+| `runtime/tools/` | Saves the machine, collects and checks sources, lists release files |
+| `release/assets.json` | Every file a release must carry |
+| `tests/` | The engine's tests, the comparison with QEMU, and checks of this repository |
+
+No binary and no third-party archive is in git. They are release files.
+
+## Build
+
+On Ubuntu 24.04, with Node 22:
+
+```sh
+sudo apt-get install --no-install-recommends emscripten gcc-riscv64-linux-gnu qemu-user fakeroot cpio bc bison flex
+runtime/build.sh
+```
+
+The result is in `out/runtime/`. The same tools give the same bytes each time.
+`runtime/tools/versions.txt` lists the versions used. For a release, also run:
+
+```sh
+node runtime/tools/verify-sources.mjs    # check the archives with their publishers
+node runtime/tools/assets.mjs            # update release/assets.json, then commit it
+runtime/tools/collect-source.sh          # gather the source files and licence texts
+```
+
+## Test
+
+```sh
+node --test tests/tree.test.mjs tests/engine.test.mjs
+node tests/qemu/compare.mjs
+```
+
+## The comparison with QEMU
+
+TinyEMU has had no release since 2019, so this repository looks after it. The
+safety net is a second emulator. `tests/qemu/compare.mjs` runs the same programs
+on this runtime and on QEMU. After each tested instruction it compares every
+register: `x0` to `x31`, `f0` to `f31` and `fcsr`. **Any difference fails.** The
+check `qemu` runs on every pull request. Make it a required check on `main`.
+
+QEMU is a second opinion, not the standard. When the two differ, read the RISC-V
+manual to see which one is wrong.
+
+### Compared today
+
+| Group | What it covers |
+|---|---|
+| `integer-add` | add, sub, addi, lui, auipc and their 32-bit forms |
+| `integer-logic` | and, or, xor, shifts, slt, their immediate and 32-bit forms |
+| `memory` | loads and stores at aligned addresses, floating point ones too |
+| `branches` | the six branches, jal, jalr |
+| `multiply` | multiply, divide and remainder |
+| `single` | single precision: arithmetic, fused, compare, all rounding modes and flags |
+| `double` | the same for double precision |
+| `convert` | conversions and moves between integer, single and double |
+| `float-status` | reads and writes of fcsr, frm and fflags |
+| `mixed-integer` | random mixtures of integer instructions over all registers |
+| `mixed-float` | random mixtures of floating point instructions over all registers |
+
+### Not compared yet
+
+| Group | Why it matters |
+|---|---|
+| `compressed` | 16-bit instructions. Linux and the tools use them. Lesson programs do not |
+| `atomics` | lr, sc and amo instructions |
+| `paging` | Address translation, page faults, privilege modes and interrupts. These need QEMU's system mode |
+| `misaligned` | Loads and stores at addresses that are not a multiple of their size |
+| `counters` | cycle, time and instret. Their values differ by design |
+
+To add a group, add an entry to `tests/qemu/groups.mjs` and a row above. A test
+checks that the two agree. Add the group before a lesson depends on it.
 
 ## Licence
 
-The original work in this repository is under the MIT licence. See
-`LICENSE`. Other parts keep their own licences, which each release
-lists.
+The original work here is under the MIT licence, in `LICENSE`. Every other part
+keeps its own licence. Each release carries the complete source of every part,
+GCC's included, beside the files it was built into.

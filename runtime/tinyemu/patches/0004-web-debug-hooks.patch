@@ -1,0 +1,145 @@
+Add debug hooks, the time counter and idle skipping
+
+CONFIG_DBG adds hooks that let the page stop and step a guest process. The time
+CSR is answered in the emulator. An idle guest moves its clock to the next timer
+event, so guest time does not depend on the host.
+
+Licence: MIT, like the files it changes.
+---
+diff --git a/riscv_cpu.c b/riscv_cpu.c
+index ba4fa4c..e945590 100644
+--- a/riscv_cpu.c
++++ b/riscv_cpu.c
+@@ -57,6 +57,7 @@
+ #ifdef USE_GLOBAL_STATE
+ static RISCVCPUState riscv_cpu_global_state;
+ #endif
++uint64_t rv_rdtime(void);
+ #ifdef USE_GLOBAL_VARIABLES
+ #define code_ptr s->__code_ptr
+ #define code_end s->__code_end
+@@ -743,6 +744,11 @@ static int csr_read(RISCVCPUState *s, target_ulong *pval, uint32_t csr,
+         }
+         val = (int64_t)s->insn_counter;
+         break;
++#ifdef CONFIG_DBG
++    case 0xc01: /* time: answered here instead of trapping to the boot loader */
++        val = rv_rdtime();
++        break;
++#endif
+     case 0xc80: /* mcycleh */
+     case 0xc82: /* minstreth */
+         if (s->cur_xlen != 32)
+@@ -1213,6 +1219,10 @@ static inline uint32_t get_field1(uint32_t val, int src_pos,
+         return (val >> (src_pos - dst_pos)) & mask;
+ }
+ 
++#ifdef CONFIG_DBG
++#include "rv_dbg.h"
++#endif
++
+ #define XLEN 32
+ #include "riscv_cpu_template.h"
+ 
+@@ -1235,6 +1245,9 @@ static void glue(riscv_cpu_interp, MAX_XLEN)(RISCVCPUState *s, int n_cycles)
+ 
+     timeout = s->insn_counter + n_cycles;
+     while (!s->power_down_flag &&
++#ifdef CONFIG_DBG
++           !dbg_hit &&
++#endif
+            (int)(timeout - s->insn_counter) > 0) {
+         n_cycles = timeout - s->insn_counter;
+         switch(s->cur_xlen) {
+@@ -1375,3 +1388,6 @@ RISCVCPUState *riscv_cpu_init(PhysMemoryMap *mem_map, int max_xlen)
+ }
+ #endif /* CONFIG_RISCV_MAX_XLEN == MAX_XLEN */
+ 
++#ifdef CONFIG_DBG
++#include "rv_dbg_api.h"
++#endif
+diff --git a/riscv_cpu_template.h b/riscv_cpu_template.h
+index 5092062..090c743 100644
+--- a/riscv_cpu_template.h
++++ b/riscv_cpu_template.h
+@@ -242,6 +242,13 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+             uint8_t *ptr;
+             
+             s->pc = GET_PC();
++#ifdef CONFIG_DBG
++            /* only on the slow path, so normal running costs nothing */
++            if (unlikely(dbg_mode) && dbg_check(s)) {
++                dbg_hit = 1;
++                goto the_end;
++            }
++#endif
+             /* we test n_cycles only between blocks so that timer
+                interrupts only happen between the blocks. It is
+                important to reduce the translated code size. */
+@@ -282,6 +289,11 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+             } else {
+                 insn = get_insn32(code_ptr);
+             }
++#ifdef CONFIG_DBG
++            /* stop fetching at the next breakpoint, or after one instruction */
++            if (unlikely(dbg_mode))
++                code_end = dbg_code_end(s, code_ptr, code_end);
++#endif
+         } else {
+             /* fast path */
+             insn = get_insn32(code_ptr);
+diff --git a/riscv_machine.c b/riscv_machine.c
+index a7149fd..e5845e9 100644
+--- a/riscv_machine.c
++++ b/riscv_machine.c
+@@ -79,6 +79,8 @@ typedef struct RISCVMachine {
+ #define RTC_FREQ_DIV 16 /* arbitrary, relative to CPU freq to have a
+                            10 MHz frequency */
+ 
++uint64_t rv_time_skip; /* guest time skipped while idle */
++
+ static uint64_t rtc_get_real_time(RISCVMachine *s)
+ {
+     struct timespec ts;
+@@ -93,7 +95,7 @@ static uint64_t rtc_get_time(RISCVMachine *m)
+     if (m->rtc_real_time) {
+         val = rtc_get_real_time(m) - m->rtc_start_time;
+     } else {
+-        val = riscv_cpu_get_cycles(m->cpu_state) / RTC_FREQ_DIV;
++        val = riscv_cpu_get_cycles(m->cpu_state) / RTC_FREQ_DIV + rv_time_skip;
+     }
+     //    printf("rtc_time=%" PRId64 "\n", val);
+     return val;
+@@ -826,6 +834,9 @@ static void riscv_machine_set_defaults(VirtMachineParams *p)
+ {
+ }
+ 
++static RISCVMachine *rv_machine;
++uint64_t rv_rdtime(void) { return rtc_get_time(rv_machine); }
++
+ static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
+ {
+     RISCVMachine *s;
+@@ -846,6 +857,7 @@ static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
+     }
+     
+     s = mallocz(sizeof(*s));
++    rv_machine = s;
+     s->common.vmc = p->vmc;
+     s->ram_size = p->ram_size;
+     s->max_xlen = max_xlen;
+@@ -1051,3 +1063,14 @@ const VirtMachineClass riscv_machine_class = {
+     riscv_vm_send_mouse_event,
+     riscv_vm_send_key_event,
+ };
++
++/* Idle guest: move its clock to the next timer event. Returns 0 if none is near. */
++int rv_skip_idle(VirtMachine *vm)
++{
++    RISCVMachine *m = (RISCVMachine *)vm;
++    int64_t d = m->timecmp - rtc_get_time(m);
++    if (d <= 0) return 0; /* timer already due and masked: only input can wake it */
++    if (d > (int64_t)RTC_FREQ * 60) return 0;
++    rv_time_skip += d;
++    return 1;
++}

@@ -1,0 +1,57 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # main should require both checks: preflight and qemu. Keep these job ids.
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+      - name: Check what is in git and that the lists agree
+        run: node --test tests/tree.test.mjs
+      - name: Check that the scripts parse
+        run: |
+          set -euo pipefail
+          for file in $(git ls-files '*.mjs'); do node --check "$file"; done
+          for file in $(git ls-files '*.sh'); do bash -n "$file"; done
+
+  # Builds the runtime from source, then runs the same programs on it and on
+  # QEMU. Any register that differs fails.
+  qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+      - name: Install the compilers and QEMU
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            emscripten gcc-riscv64-linux-gnu qemu-user fakeroot cpio bc bison flex
+      - name: Build the runtime from source
+        run: runtime/build.sh
+      - name: Test the engine
+        run: node --test tests/engine.test.mjs
+      - name: Compare every register with QEMU
+        run: node tests/qemu/compare.mjs
+      - name: Say whether the files are the ones listed in release/assets.json
+        # A newer Ubuntu compiler gives other bytes. That is not a fault, so this step only tells.
+        continue-on-error: true
+        run: node runtime/tools/assets.mjs --compare

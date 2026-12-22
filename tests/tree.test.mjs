@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+// node --test tests/tree.test.mjs: what may be in git, and whether the lists agree. Needs no build.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+const root = new URL('..', import.meta.url), at = name => new URL(name, root);
+const files = execFileSync('git', ['ls-files', '-z'], {cwd: root}).toString().split('\0').filter(Boolean);
+const {sources} = JSON.parse(fs.readFileSync(at('runtime/sources.json')));
+const assets = JSON.parse(fs.readFileSync(at('release/assets.json')));
+
+test('git holds only small text files', () => {
+  assert.ok(files.length > 20);
+  for (const name of files) {
+    const bytes = fs.readFileSync(at(name));
+    assert.ok(!bytes.includes(0), name + ' is not text');
+    assert.ok(bytes.length < 200000, name + ' is too big');
+    assert.doesNotMatch(name, /\.(wasm|gz|xz|bz2|bin|elf|o|a|cpio|img)$/);
+  }
+});
+test('every source has a publisher\'s address, a hash and a word on how it was checked', () => {
+  for (const s of sources) {
+    assert.match(s.sha256, /^[0-9a-f]{64}$/); assert.ok(s.size > 0 && s.url && s.licence && s.confirmed, s.file);
+    assert.ok(['signature', 'checksum', 'no'].includes(s.verified), s.file);
+    for (const text of s.licences) assert.ok(files.includes('licences/' + text), text);
+  }
+});
+test('every source is a required release asset', () => {
+  for (const s of sources) {
+    const row = assets.source.find(item => item.file === s.file);
+    assert.deepEqual([row?.size, row?.sha256, row?.required], [s.size, s.sha256, true], s.file);
+  }
+});
+test('the listed licence texts are the ones here', () => {
+  assert.deepEqual(assets.licences.map(row => 'licences/' + row.file).sort(), files.filter(name => name.startsWith('licences/')).sort());
+  for (const row of assets.licences) assert.equal(createHash('sha256').update(fs.readFileSync(at('licences/' + row.file))).digest('hex'), row.sha256, row.file);
+});
+test('the workflow pins its actions and asks only to read', () => {
+  const text = fs.readFileSync(at('.github/workflows/checks.yml'), 'utf8');
+  assert.match(text, /^permissions:\n  contents: read\n/m);
+  for (const [, use] of text.matchAll(/uses: (\S+)/g)) assert.match(use, /@[0-9a-f]{40}$/);
+});

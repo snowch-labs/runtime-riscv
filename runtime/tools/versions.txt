@@ -1,0 +1,16 @@
+Versions used on 2026-12-22 (Ubuntu 24.04 packages)
+bc 1.07.1-3ubuntu4
+binutils-riscv64-linux-gnu 2.42-4ubuntu2.12
+bison 2:3.8.2+dfsg-1ubuntu0.24.04.1
+clang-15 1:15.0.7-14build3
+cpio 2.15+dfsg-1ubuntu2.1
+emscripten 3.1.6~dfsg-7
+fakeroot 1.33-1
+flex 2.6.4-8.2build1
+gcc-13-riscv64-linux-gnu 13.3.0-6ubuntu2~24.04.2cross1
+libgcc-13-dev-riscv64-cross 13.3.0-6ubuntu2~24.04.2cross1
+llvm-15 1:15.0.7-14build3
+nodejs 18.19.1+dfsg-6ubuntu5
+qemu-user 1:8.2.2+ds-0ubuntu1.20
+node v22.23.5
+Ubuntu clang version 15.0.7

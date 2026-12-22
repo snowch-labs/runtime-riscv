@@ -1,0 +1,206 @@
+{
+  "comment": "Pinned source archives, from their publishers. The build refuses any file whose SHA-256 differs. \"verified\": signature, checksum (the publisher's list only) or no.",
+  "sources": [
+    {
+      "name": "tinyemu",
+      "version": "2019-12-21",
+      "licence": "MIT",
+      "file": "tinyemu-2019-12-21.tar.gz",
+      "url": "https://bellard.org/tinyemu/tinyemu-2019-12-21.tar.gz",
+      "size": 250826,
+      "sha256": "be8351f2121819b3172fcedce5cb1826fa12c87da1b7ed98f269d3e802a05555",
+      "part": "Emulator",
+      "licences": [
+        "tinyemu-MIT.txt"
+      ],
+      "verified": "no",
+      "confirmed": "The author publishes no checksum or signature. Pinned to the file bellard.org served over HTTPS on 2026-12-22."
+    },
+    {
+      "name": "linux",
+      "version": "6.18.70",
+      "licence": "GPL-2.0-only WITH Linux-syscall-note",
+      "file": "linux-6.18.70.tar.xz",
+      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz",
+      "size": 155618100,
+      "sha256": "92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c",
+      "part": "Operating system",
+      "licences": [
+        "linux-COPYING.txt",
+        "GPL-2.0.txt",
+        "Linux-syscall-note.txt"
+      ],
+      "signature": {
+        "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.sign",
+        "key": "https://www.kernel.org/category/signatures.html",
+        "fingerprint": "647F28654894E3BD457199BE38DBBDC86092693E",
+        "signer": "the stable kernel maintainer"
+      },
+      "verified": "checksum",
+      "confirmed": "Matches kernel.org's sha256sums.asc, read over HTTPS. The signature was not verified: the key is on www.kernel.org, which the build network blocks.",
+      "checksums": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc"
+    },
+    {
+      "name": "busybox",
+      "version": "1.36.1",
+      "licence": "GPL-2.0-only",
+      "file": "busybox-1.36.1.tar.bz2",
+      "url": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2",
+      "size": 2525473,
+      "sha256": "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314",
+      "part": "Small tools in the machine",
+      "licences": [
+        "busybox-LICENSE.txt"
+      ],
+      "signature": {
+        "url": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2.sig",
+        "key": "https://busybox.net/~vda/vda_pubkey.gpg",
+        "fingerprint": "C9E9416F76E610DBD09D040F47B70C55ACC9965B",
+        "signer": "the BusyBox maintainer"
+      },
+      "checksums": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2.sha256",
+      "verified": "signature",
+      "confirmed": "Signature by the BusyBox maintainer is good. The published .sha256 file matches too."
+    },
+    {
+      "name": "binutils",
+      "version": "2.42",
+      "licence": "GPL-3.0-or-later",
+      "file": "binutils-2.42.tar.xz",
+      "url": "https://ftp.gnu.org/gnu/binutils/binutils-2.42.tar.xz",
+      "size": 27567160,
+      "sha256": "f6e4d41fd5fc778b06b7891457b3620da5ecea1006c6a4a41ae998109f85a800",
+      "part": "Assembler, linker, disassembler",
+      "licences": [
+        "GPL-3.0.txt",
+        "LGPL-2.1.txt",
+        "zlib.txt"
+      ],
+      "signature": {
+        "url": "https://ftp.gnu.org/gnu/binutils/binutils-2.42.tar.xz.sig",
+        "key": "https://ftp.gnu.org/gnu/gnu-keyring.gpg",
+        "fingerprint": "3A24BC1E8FB409FA9F14371813FCEF89DD9E3C4F",
+        "signer": "the binutils maintainer"
+      },
+      "verified": "signature",
+      "confirmed": "Signature by the binutils maintainer is good."
+    },
+    {
+      "name": "musl",
+      "version": "1.2.4",
+      "licence": "MIT",
+      "file": "musl-1.2.4.tar.gz",
+      "url": "https://musl.libc.org/releases/musl-1.2.4.tar.gz",
+      "size": 1063758,
+      "sha256": "7a35eae33d5372a7c0da1188de798726f68825513b7ae3ebe97aaaa52114f039",
+      "part": "C library",
+      "licences": [
+        "musl-COPYRIGHT.txt"
+      ],
+      "signature": {
+        "url": "https://musl.libc.org/releases/musl-1.2.4.tar.gz.asc",
+        "key": "https://musl.libc.org/musl.pub",
+        "fingerprint": "836489290BB6B70F99FFDA0556BCDB593020450F",
+        "signer": "the musl release key"
+      },
+      "verified": "signature",
+      "confirmed": "Signature by the musl release key is good."
+    },
+    {
+      "name": "gcc",
+      "version": "13.3.0",
+      "file": "gcc-13.3.0.tar.xz",
+      "size": 87909952,
+      "sha256": "0845e9621c9543a13f484e94584a49ffc0129970e9914624235fc1d061a0c083",
+      "url": "https://ftp.gnu.org/gnu/gcc/gcc-13.3.0/gcc-13.3.0.tar.xz",
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
+      "part": "Start-up code and helper routines (libgcc) linked into each program",
+      "licences": [
+        "GPL-3.0.txt",
+        "GCC-exception-3.1.txt",
+        "LGPL-2.1.txt"
+      ],
+      "build": false,
+      "signature": {
+        "url": "https://ftp.gnu.org/gnu/gcc/gcc-13.3.0/gcc-13.3.0.tar.xz.sig",
+        "key": "https://ftp.gnu.org/gnu/gnu-keyring.gpg",
+        "fingerprint": "D3A93CAD751C2AF4F8C7AD516C35B99309B5FA62",
+        "signer": "a GCC release manager"
+      },
+      "verified": "signature",
+      "confirmed": "Signature by a GCC release manager is good. The same bytes are inside Ubuntu's gcc-13 13.3.0 source package, from which the compiler was built."
+    },
+    {
+      "name": "gcc",
+      "version": "13.3.0-6ubuntu2~24.04.2",
+      "file": "gcc-13_13.3.0-6ubuntu2~24.04.2.debian.tar.xz",
+      "size": 646848,
+      "sha256": "462b17f6abc53ae532da3c363272a7f769a074104e20d65e6359f69e9dba3ca5",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-13/gcc-13_13.3.0-6ubuntu2~24.04.2.debian.tar.xz",
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
+      "part": "Start-up code and helper routines (libgcc) linked into each program",
+      "licences": [
+        "GPL-3.0.txt",
+        "GCC-exception-3.1.txt",
+        "LGPL-2.1.txt"
+      ],
+      "build": false,
+      "verified": "signature",
+      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018)."
+    },
+    {
+      "name": "gcc",
+      "version": "13.3.0-6ubuntu2~24.04.2",
+      "file": "gcc-13_13.3.0-6ubuntu2~24.04.2.dsc",
+      "size": 39535,
+      "sha256": "ecb2742f6afe4629ea8302c7d7def886c43104bd452005b612cd141cba9096c4",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-13/gcc-13_13.3.0-6ubuntu2~24.04.2.dsc",
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
+      "part": "Start-up code and helper routines (libgcc) linked into each program",
+      "licences": [
+        "GPL-3.0.txt",
+        "GCC-exception-3.1.txt",
+        "LGPL-2.1.txt"
+      ],
+      "build": false,
+      "verified": "signature",
+      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018)."
+    },
+    {
+      "name": "gcc",
+      "version": "14ubuntu4.5",
+      "file": "gcc-13-cross_14ubuntu4.5.tar.xz",
+      "size": 44328,
+      "sha256": "9b70508592e30ef4bbba9f44e18f0f07c5868bf379300b57c8162534a7fb906a",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-13-cross/gcc-13-cross_14ubuntu4.5.tar.xz",
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
+      "part": "Start-up code and helper routines (libgcc) linked into each program",
+      "licences": [
+        "GPL-3.0.txt",
+        "GCC-exception-3.1.txt",
+        "LGPL-2.1.txt"
+      ],
+      "build": false,
+      "verified": "signature",
+      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018)."
+    },
+    {
+      "name": "gcc",
+      "version": "14ubuntu4.5",
+      "file": "gcc-13-cross_14ubuntu4.5.dsc",
+      "size": 42331,
+      "sha256": "b562ce09d9bc7e1385279d42fe854ce4efdc0bb0cdbaec18f73107e0cc526909",
+      "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-13-cross/gcc-13-cross_14ubuntu4.5.dsc",
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
+      "part": "Start-up code and helper routines (libgcc) linked into each program",
+      "licences": [
+        "GPL-3.0.txt",
+        "GCC-exception-3.1.txt",
+        "LGPL-2.1.txt"
+      ],
+      "build": false,
+      "verified": "signature",
+      "confirmed": "Matches Ubuntu's source index for noble-updates, whose Release file has a good signature by the Ubuntu archive key (2018)."
+    }
+  ]
+}

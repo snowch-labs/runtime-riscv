@@ -1,0 +1,30 @@
+NaN-box the results of fsgnj.s, fsgnjn.s and fsgnjx.s
+
+The upper half of the register must be all ones after a single-precision
+sign injection.
+
+Licence: MIT, like the files it changes.
+---
+diff --git a/riscv_cpu_fp_template.h b/riscv_cpu_fp_template.h
+index 88d4037..cda6e57 100644
+--- a/riscv_cpu_fp_template.h
++++ b/riscv_cpu_fp_template.h
+@@ -84,15 +84,15 @@
+                 switch(rm) {
+                 case 0: /* fsgnj */
+                     s->fp_reg[rd] = (s->fp_reg[rs1] & ~FSIGN_MASK) |
+-                        (s->fp_reg[rs2] & FSIGN_MASK);
++                        (s->fp_reg[rs2] & FSIGN_MASK) | F_HIGH;
+                     break;
+                 case 1: /* fsgnjn */
+                     s->fp_reg[rd] = (s->fp_reg[rs1] & ~FSIGN_MASK) |
+-                        ((s->fp_reg[rs2] & FSIGN_MASK) ^ FSIGN_MASK);
++                        ((s->fp_reg[rs2] & FSIGN_MASK) ^ FSIGN_MASK) | F_HIGH;
+                     break;
+                 case 2: /* fsgnjx */
+                     s->fp_reg[rd] = s->fp_reg[rs1] ^
+-                        (s->fp_reg[rs2] & FSIGN_MASK);
++                        (s->fp_reg[rs2] & FSIGN_MASK) | F_HIGH;
+                     break;
+                 default:
+                     goto illegal_insn;
