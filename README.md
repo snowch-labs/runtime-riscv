@@ -18,8 +18,8 @@ Nothing is released yet.
 | musl | 1.2.4 | MIT |
 | GCC start-up code and helper routines | 13.3.0 | GPL-3.0-or-later with the Runtime Library Exception; parts LGPL-2.1-or-later with a linking exception |
 
-The build adds small support routines from Emscripten 3.1.6 (MIT, NCSA, and
-Apache-2.0 with the LLVM exception). The licence texts are in `LICENSE` and
+The build adds small support routines from Emscripten 3.1.6 (MIT, NCSA,
+Apache-2.0 with the LLVM exception, and public domain). The licence texts are in `LICENSE` and
 `licences/`.
 
 ## What is where

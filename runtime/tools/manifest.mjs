@@ -13,8 +13,10 @@ const total = rows.reduce((sum, row) => sum + row.size, 0);
 fs.writeFileSync(dir + '/SOURCES.json', JSON.stringify({total, sources: rows}, null, 2) + '\n');
 fs.writeFileSync(dir + '/SOURCES.md', `# Source for the RISC-V runtime
 
-Everything needed to rebuild the files the page loads. Start with \`riscv-runtime-source.tar.gz\`:
-put the other archives in a folder called \`downloads\` beside its \`runtime\` folder and run \`runtime/build.sh\`.
+The source of the files the page loads. Start with \`riscv-runtime-source.tar.gz\`: put the other archives in a
+folder called \`downloads\` beside its \`runtime\` folder and run \`runtime/build.sh\`. The build also needs tools from
+Ubuntu 24.04, such as the compiler. They are not here. \`runtime/tools/versions.txt\` in the same archive lists them with
+their exact versions, and its \`README.md\` says how to install them.
 
 | Name | Version | Licence | File | Bytes | SHA-256 | From | How it was checked |
 |---|---|---|---|---|---|---|---|
