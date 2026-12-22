@@ -46,6 +46,11 @@
   ],
   "licences": [
     {
+      "file": "MIT.txt",
+      "size": 1073,
+      "sha256": "89b9a52a43577e6aa215eeea3abf69008130d744bee3040ef6bf7e401072969b"
+    },
+    {
       "file": "Apache-2.0-LLVM-exception.txt",
       "size": 12243,
       "sha256": "d584d3650106f7b1406b84547e197b7629e3cff04b95ef27e0eb19a553e158c2"
@@ -74,11 +79,6 @@
       "file": "Linux-syscall-note.txt",
       "size": 1258,
       "sha256": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f"
-    },
-    {
-      "file": "MIT.txt",
-      "size": 1036,
-      "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
     },
     {
       "file": "busybox-LICENSE.txt",

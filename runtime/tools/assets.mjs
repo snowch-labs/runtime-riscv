@@ -16,7 +16,7 @@ if (process.argv.includes('--compare')) {
 } else {
   const {sources} = JSON.parse(fs.readFileSync(at('runtime/sources.json')));
   const source = sources.map(({file, size, sha256}) => ({file, size, sha256, required: true}));
-  const licences = fs.readdirSync(at('licences')).sort().map(name => row('licences/', name));
+  const licences = [{...row('', 'LICENSE'), file: 'MIT.txt'}, ...fs.readdirSync(at('licences')).sort().map(name => row('licences/', name))];
   fs.writeFileSync(at('release/assets.json'), JSON.stringify({
     comment: 'The files a release must carry. None of the source or built files is in git. Written by runtime/tools/assets.mjs.',
     runtime, licences, source,

@@ -43,8 +43,8 @@ cp /usr/share/doc/emscripten/copyright "$L/emscripten-copyright.txt"
 cp /usr/share/emscripten/system/lib/libc/musl/COPYRIGHT "$L/emscripten-musl-COPYRIGHT.txt"
 { cat /usr/share/common-licenses/Apache-2.0; echo; sed -n '/LLVM Exceptions to the Apache/,/^Files:/p' /usr/share/doc/llvm-15/copyright | sed '/^Files:/,$d;s/^ \.$//;s/^ //'; } >"$L/Apache-2.0-LLVM-exception.txt"
 
-# The same texts are in git, in licences/. They must agree.
-diff -r "$L" "$ROOT/licences"
+# The same texts are in git, in licences/. They must agree. MIT.txt is LICENSE itself.
+diff -r -x MIT.txt "$L" "$ROOT/licences"
 
 # Which GCC objects each program really contains.
 for m in init busybox as ld objdump; do

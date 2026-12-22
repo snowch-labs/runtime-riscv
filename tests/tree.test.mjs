@@ -10,6 +10,9 @@ const files = execFileSync('git', ['ls-files', '-z'], {cwd: root}).toString().sp
 const {sources} = JSON.parse(fs.readFileSync(at('runtime/sources.json')));
 const assets = JSON.parse(fs.readFileSync(at('release/assets.json')));
 
+// The MIT text of a release is this repository's own LICENSE.
+const place = name => name === 'MIT.txt' ? 'LICENSE' : 'licences/' + name;
+
 test('git holds only small text files', () => {
   assert.ok(files.length > 20);
   for (const name of files) {
@@ -23,7 +26,7 @@ test('every source has a publisher\'s address, a hash and a word on how it was c
   for (const s of sources) {
     assert.match(s.sha256, /^[0-9a-f]{64}$/); assert.ok(s.size > 0 && s.url && s.licence && s.confirmed, s.file);
     assert.ok(['signature', 'checksum', 'no'].includes(s.verified), s.file);
-    for (const text of s.licences) assert.ok(files.includes('licences/' + text), text);
+    for (const text of s.licences) assert.ok(files.includes(place(text)), text);
   }
 });
 test('every source is a required release asset', () => {
@@ -33,8 +36,8 @@ test('every source is a required release asset', () => {
   }
 });
 test('the listed licence texts are the ones here', () => {
-  assert.deepEqual(assets.licences.map(row => 'licences/' + row.file).sort(), files.filter(name => name.startsWith('licences/')).sort());
-  for (const row of assets.licences) assert.equal(createHash('sha256').update(fs.readFileSync(at('licences/' + row.file))).digest('hex'), row.sha256, row.file);
+  assert.deepEqual(assets.licences.map(row => place(row.file)).sort(), files.filter(name => name.startsWith('licences/') || name === 'LICENSE').sort());
+  for (const row of assets.licences) assert.equal(createHash('sha256').update(fs.readFileSync(at(place(row.file)))).digest('hex'), row.sha256, row.file);
 });
 test('the workflow pins its actions and asks only to read', () => {
   const text = fs.readFileSync(at('.github/workflows/checks.yml'), 'utf8');
