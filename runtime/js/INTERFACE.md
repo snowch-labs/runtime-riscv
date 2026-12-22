@@ -94,8 +94,10 @@ What a program finds different from a real computer:
   does not wait. A sleep of ten seconds ends at once.
 - **`rdtime` works. `rdcycle` and `rdinstret` do not:** they stop the program as
   illegal instructions, as they do on many Linux systems.
-- **`getrandom` never returns.** The machine starts the same way each time and has
-  no source of chance. The program runs into its limit.
+- **`getrandom` is slow and not random.** The first call takes about 7.5 seconds of
+  the machine's time, which is 13 seconds or more of real time, so a program with
+  the usual limit is cut off. The bytes are the same after each fresh start: never
+  use them for a secret. Reading `/dev/urandom` is the same. Later calls are quick.
 - **Nothing stays behind.** Processes that a program started end when it ends.
 
 ## Another emulator

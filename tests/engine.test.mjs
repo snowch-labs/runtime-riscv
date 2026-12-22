@@ -116,7 +116,7 @@ test('stop ends each other request, and says so when there is none', async () =>
   await build(wrap('1: j 1b'));
   const trials = await soon(machine.trials({trials: [{}, {}], limit: 20000, maxSteps: 1e9}), 300);
   assert.deepEqual([trials.length, trials[0].end], [1, {stopped: true}]);
-  // getrandom never comes back, as INTERFACE.md says.
+  // The first getrandom takes many seconds, as INTERFACE.md says.
   await build(wrap('la a0, room', 'li a1, 8', 'li a2, 0', 'li a7, 278', 'ecall') + '.bss\nroom: .dword 0\n');
   let step = await machine.step({restart: true});
   while (step.regs[17] !== 278n) step = await machine.step({});
