@@ -7,28 +7,44 @@ page and the code agree.
 
 | File | Knows about |
 |---|---|
+| `frame.html`, `frame.mjs` | The page that a course puts in an `iframe`. It starts the worker, saves files and passes requests on. See "The frame" |
+| `sw.js` | Keeps files in the browser, so that the next visit needs no network |
+| `download.mjs` | Fetches one file, with time limits and new tries |
 | `worker.mjs` | The address of the runtime's files. It passes requests to the engine, one at a time, and `stop` at once. |
 | `engine.mjs` | Programs, source lines and registers. Not the emulator. |
 | `vm.mjs` | TinyEMU and the saved machine. See "Another emulator". |
 
 ## Messages
 
-A page starts `worker.mjs` as a module worker and sends `{id, name, data}`. The
-worker answers `{id, reply}` or `{id, error}`, where `error` is a text. While the
-machine loads it also sends `{id, part}`, from 0 to 1. The first request starts
-the machine if `start` was not sent.
+This is between the frame and `worker.mjs`. A course uses "The frame" below.
 
-Requests wait for the one before them. `stop` does not wait.
+The frame starts `worker.mjs` as a module worker. When its modules are there it sends
+`{event: 'ready'}`. A request is `{id, name, data}`. The worker answers `{id, reply}` or
+`{id, error}`, where `error` is a text. A `code` beside it is `network`, with the `path`
+of the file that did not come and `wrong: true` when something else came in its place, or `crash`: the machine itself broke, and only a new
+worker helps. While the machine loads the worker also sends `{id, part}`, from 0 to 1,
+and `{event: 'network', state, path}` when a file is late. The first request starts the
+machine if `start` was not sent.
+
+Requests wait for the one before them. `stop` does not wait, and `interrupt` does not
+when it ends a request (below).
 
 ## Requests
 
 | Name | Data | Reply |
 |---|---|---|
 | `start` | none | `load`, `restore`: times in milliseconds |
-| `build` | `source` | `ok`, `out`, `messages`; when it fails also `stage`: `assemble`, `link`, `size` or `stopped` |
+| `build` | `source` | `ok`, `out`, `messages`, `code`; when it fails, `stage` in place of `code`: `assemble`, `link`, `size`, `memory` or `stopped` |
 | `run` | `limit` in milliseconds, 5000 if not given | a state |
 | `step` | `restart`: true to begin again | a state, after one instruction |
-| `trials` | `trials`, `limit`, `maxSteps` | a list of `regs`, `out`, `end`, `changed`, `steps`, one for each trial |
+| `trials` | `trials`; `limit` in milliseconds, 3000 if not given; `maxSteps`, 300,000 if not given | a list of `regs`, `out`, `end`, `changed`, `steps`, `entry`, one for each trial |
+| `open` | `seconds`, 10 if not given; `turnMs` | an answer. Starts the program so that the page can type into it |
+| `type` | `line`, `turnMs` | an answer. Types one line and Enter |
+| `more` | `turnMs` | an answer. Lets a program go on whose last answer was `run` |
+| `end` | `turnMs` | an answer. Ends the input, as Ctrl+D does |
+| `close` | none | an answer. Ends the program |
+| `check` | `sets`, a list of `{lines, end}`; `seconds`; `outputMax` | a list of answers, one for each set |
+| `interrupt` | `turnMs` | `interrupted`, `ended`, and `answer` for a program that `open` started. Ctrl+C |
 | `stop` | none | `stopped`: whether there was a request to end |
 | `restore` | none | nothing. Puts the machine back as it was when it started |
 | `exec` | `file`: the bytes of an RV64 Linux program, `limit` | `out`, `end`. For tests |
@@ -36,7 +52,11 @@ Requests wait for the one before them. `stop` does not wait.
 `messages` is a list of `line`, `kind` and `text`, in the assembler's or linker's
 own words.
 
-`run`, `step` and `trials` need a program that was built. After a failed or
+`code` is a list of the real instructions in the built program, in order: `address`,
+`line` in the source, `word` (its 32 bits, as a number) and `text`. A short form such as
+`li` or `la` can be two of them, with the same `line`. A step does one.
+
+`run`, `step`, `trials`, `open` and `check` need a program that was built. After a failed or
 stopped build they answer with an error, and the page must ask for a new build.
 
 ## Time and Stop
@@ -48,8 +68,7 @@ computer. A `limit` that is not a number, or is negative or endless, counts as n
 given: there is always a limit.
 
 After a crash, `run` runs the program again step by step to find the line. That is
-outside the limit. With a limit of 5 seconds a reply came after 5.9. `stop` ends the
-search too.
+outside the limit, and takes at most 5 seconds more. `stop` ends the search too.
 
 `stop` ends the request that is running, whatever it is. That request then gives
 its own reply, in which `end` is `{stopped: true}` (for `build`, `stage` is
@@ -57,25 +76,162 @@ its own reply, in which `end` is `{stopped: true}` (for `build`, `stage` is
 stopped `build` there is no program, because the old one is not what was asked for.
 Requests behind it still run. If nothing was running, `stopped` is false.
 
-Programs cannot read typed input yet. When they can, the time a program waits for
-the learner must not count towards `limit`.
+## Typed input
+
+`open` starts the built program and answers when it waits for a line, when it ends,
+or after `turnMs` (400 milliseconds if not given). There is one such program at a
+time. Starting anything else ends it. An answer has these fields:
+
+| Field | Meaning |
+|---|---|
+| `state` | see below |
+| `status` | its exit status, or 128 and the number of the signal that ended it |
+| `ms` | how long it has run. Time it waited for a line is not in it |
+| `out` | what it printed since the last answer |
+| `regs`, `exited`, `crash` | when it is over: as in a state |
+| `memory` | true when Linux ran out of memory. See "Too much memory" |
+
+| `state` | The program |
+|---|---|
+| `wait` | waits for a line. Send `type` or `end` |
+| `run` | still runs. Send `more` |
+| `exit` | ended |
+| `time` | was ended: it ran for `seconds` |
+| `output` | was ended: it printed 64 KB |
+| `stop` | was ended by `close` or `stop` |
+| `gone` | is not there |
+
+- **The clock stands still while the program waits,** and between two requests. Only
+  time that it runs counts towards `seconds`.
+- A line is at most 1000 bytes. Control characters are left out, and so is everything
+  after a line end. The program gets one line for each time it waits, as from a
+  terminal. A line that comes early is kept until then.
+- What the learner types is not in `out`. The page shows it.
+- `wait` means that the program itself is in a `read` or `readv` of input 0 that has
+  nothing to give. A child process that reads is not noticed: the program then runs
+  into its limit.
+- While a child process or a thread is busy, the state is `run` and the time counts, even
+  if the program itself waits. A child that sleeps then sleeps on until the next line.
+- `run` and `trials` never wait: the input has ended before they begin. A trial can
+  have `lines` of its own.
+- A `step` that reads waits too. Its state has `waiting: true`, with the registers from
+  before the step. `type` or `end` finishes the step and gives its state.
+
+`interrupt` sends Ctrl+C (`SIGINT`) to the program that `open` started. Most programs
+end, with status 130. One that handles the signal goes on, and `close` ends it. Any
+other request that is running just ends, as with `stop`. The answer always comes: the
+turn that runs ends at once, and the program then has `turnMs` to react. A step that
+waits has 5 seconds. A step that Ctrl+C ended has no `crash`.
+
+`check` runs the program once for each set and types each line when the program waits
+for it. Its answers have all the output in `out`, and in `turns` the output before each
+line. `err` is always empty: error messages are in `out`, in their place. A program that
+asks for more than the set gives has the state `wait`. After one that ran out of time,
+the rest are `skip`.
+
+### Beside `runtime-linux`
+
+The names, states and rules above are those of the frame of `runtime-linux` v0.2.0-rc.3.
+That version is not released, so a detail can still change. The differences:
+
+| | `runtime-linux` | Here |
+|---|---|---|
+| `run` | runs a shell script | runs the built program |
+| `open`, `check` | need `directory` and `program` | use the program from `build` |
+| Extra in an answer | nothing | `regs`, `exited`, `crash` and `memory` when the program is over |
+| `output` | after 48 KB | after 64 KB |
+| `err` in `check` | error messages | always empty: they are in `out` |
+| Between two requests | a program that runs goes on, and its time counts | the program stands still |
+| `interrupt` during `run` | the reply has `interrupted: true` and a `status` | the reply has `end: {stopped: true}` |
+| `interrupt` during `check` | that set has `stop`, the rest `skip` | the same |
+| `force` in `interrupt` | `false` ends nothing | not there |
+| `run` with a `script` | runs it | the code `bad-request` |
+| `tinycc` in `hello` | how to call TinyCC | not there |
+| `memory` in `status` | how much the machine uses | always `null` |
+| `missing` files after the start | a program can need a file that is not there | cannot happen: `start` gets every file |
+| `usage.others` | versions of every runtime on the site | versions of this runtime |
+
+## The frame
+
+A course embeds `frame.html` of the version it uses. The frame tells the course
+`{type: 'runtime-frame-ready', version}`. The course sends `{type: 'connect'}` with one end
+of a `MessageChannel`. After that it sends `{id, cmd, args}` and gets
+`{id, ok: true, result}` or `{id, ok: false, code, error, detail}`. `error` is a sentence
+for the learner. Course and frame must have the same origin.
+
+| Command | What it does |
+|---|---|
+| `hello` | `runtime`, `version`, `saved`, `kept`, `storage`, `keep`, `sets` and `features` |
+| `start` | Starts the machine. Sends `{id, progress: [n, 100]}`. Gives `saved`, `kept`, `storage`, `status`, `checked` and `times` |
+| `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
+| `stop` | Ends the machine, or a start that is not done. The program is gone, and saved files stay. A request that ran, `start` too, fails with `Stopped`. To end only what runs, use `interrupt` |
+| `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
+| `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
+
+`features` is `assembly`, `console`, `interrupt` and `network`. **Look there before using a
+command,** and ignore fields that you do not know: a later version can have more of both.
+
+`start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
+It checks each file against `offline-manifest.json`: a kept or saved one before the start, and
+one from the network when it comes. A wrong one is fetched once more, past the browser's cache.
+If the manifest does not come, the start goes on, and only a web page in place of a file is
+noticed. Nothing checks the frame's own three files, `frame.html`, `frame.mjs` and `download.mjs`,
+before they run.
+
+When the browser refuses storage or has no service worker, as some settings and private windows
+do, `start` works from the network and nothing is kept. `storage: false` says that the browser
+refuses it.
+
+| Code | Meaning |
+|---|---|
+| `network` | a file did not come, after several tries, or twice something else came in its place, such as the sign-in page of a Wi-Fi network. Try again |
+| `offline-missing` | the same, and the device says it is offline |
+| `damaged` | a saved file has other bytes. Save again to repair it |
+| `withdrawn` | this version may not be used any more |
+| `crash` | the machine broke. `start` makes a new one |
+| `not-started` | no `start` yet, or the machine has ended |
+| `bad-request`, `bad-version`, `unknown` | the page asked for something that is not there |
+| `needs-user-action`, `not-hosted`, `no-storage`, `quota`, `removed` | why nothing was saved, or not everything. `no-storage`: the browser lets this page save nothing. The last two are in the result of `save`: the device is full, or the copy was removed meanwhile |
+| `failed` | the text says why. A request that the engine refused has this code |
+
+**None of these is a build error.** A program that does not assemble gives `ok: true`, with
+`ok: false` in the `result`.
+
+Two events come without an `id`: `{event: 'network', state, path}`, where `state` is
+`waiting` when nothing came for 5 seconds or a try failed, and later `ok`; and
+`{event: 'crash', code, error, detail}` when a start failed or the machine ended by itself.
+
+A first visit does not fetch the notices before the first build. The worker holds the
+files until nothing has run for 3 seconds. Then it keeps every notice and licence, and
+only then any other file.
 
 ## A state
 
 | Field | Meaning |
 |---|---|
 | `live` | the program has more to run |
-| `line` | the source line that runs next, or 0 |
+| `line`, `pc` | the source line that runs next, or 0; its address, or `null` |
 | `ran` | the line that just ran (`step` only) |
+| `waiting` | the step waits for a line (`step` only) |
 | `regs` | 32 numbers, `x0` to `x31`, as unsigned 64-bit BigInt. When the program is over: their values when it asked to exit, or `null` if it never did |
 | `changed` | the numbers of the registers that the step changed (`step` only) |
 | `out`, `cut` | what the program printed; whether it was too long to keep |
-| `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}` |
+| `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}`. With `memory: true` beside the first two when Linux ran out of memory |
 | `exited` | it asked to exit, and did not crash |
 | `crash` | after a crash: `line`, `past` (it ran past its last instruction) and `address` |
 
 Every register but `sp` is 0 when a program starts. Linux leaves old values
 there; the runtime clears them.
+
+## Too much memory
+
+The machine has 32 MB, and a program can use about half of it. When there is no more, Linux
+ends the program with signal 9, or a process that it started. The reply then has
+`memory: true`, and no `crash`. The page says it, for example: "Your program used more
+memory than this machine has, so Linux ended it." Linux's own message is not in the output.
+
+A program that is too large to start gives an error. When the assembler or the linker runs
+out of memory, `build` has the stage `memory`.
 
 ## Trials
 
@@ -83,15 +239,41 @@ Each trial runs the built program again with something changed:
 
 - `{}` changes nothing;
 - `{start: n}` fills every register but `sp` with other numbers first;
-- `{change: {register, from, to}}` puts `to` in the register each time it becomes `from`;
-- `{change: {any: true, from, to}}` does that for the first register that becomes `from`.
+- `{changes: [{register, from, to}, ...]}`: the first time the register holds `from`, the
+  program pauses, `to` goes in, and it goes on. Each change is made once. Without
+  `register`, it is the first register that holds `from`;
+- `{address: n}` puts the program at another place in memory: a multiple of 4096, from
+  0x10000 to 0x3ffff000;
+- `{lines: [...]}` types these lines when the program waits.
+
+One trial can have several of these. In the reply, `regs` are the registers when the
+program asked to exit, or `null` if it never did; `changed` is how many changes were made;
+`entry` is the address of the first instruction.
+
+`end` is as in a state, or `{steps: n}` when the program was stopped after `maxSteps`
+instructions. Use this limit to check a learner's program. It gives the same answer on a
+slow phone as on a quick computer, and an endless loop ends at once. `{timeout: true}` is
+then only for a program that waits for something else.
+
+Changing a register while the program is paused is allowed, and lessons may use it.
+
+## What can come later
+
+Later chapters need more than this version has. These additions will not break a page
+that works today. None of them is built yet.
+
+| Need | Addition | In `features` |
+|---|---|---|
+| Read memory | a request `read` with `address` and `length`, while a program is paused. It gives `bytes`, and says when the address is not there | `memory` |
+| More than one source file | `files`, a list of `{name, text}`, in `build` in place of `source`. `source` keeps working | `files` |
+| | `file` beside each `line`: in `messages`, `code`, `crash` and a state. With `source` alone it is not there | `files` |
 
 ## Limits
 
 | What | Limit |
 |---|---|
 | Source | 48 KB |
-| Output kept | 64 KB, then `cut` is true |
+| Output kept | 64 KB, then `cut` is true. `open` ends the program there, and `check` at 4 KB unless the request says otherwise |
 | Time | `run` 5 s and a trial 3 s, unless the request says otherwise. A step 5 s |
 | Requests | one at a time |
 
@@ -101,10 +283,8 @@ What a program finds different from a real computer:
   does not wait. A sleep of ten seconds ends at once.
 - **`rdtime` works. `rdcycle` and `rdinstret` do not:** they stop the program as
   illegal instructions, as they do on many Linux systems.
-- **`getrandom` is slow and not random.** The first call takes about 7.5 seconds of
-  the machine's time, which is 13 seconds or more of real time, so a program with
-  the usual limit is cut off. The bytes are the same after each fresh start: never
-  use them for a secret. Reading `/dev/urandom` is the same. Later calls are quick.
+- **`getrandom` is not random.** The bytes are the same after each fresh start: never
+  use them for a secret. Reading `/dev/urandom` is the same.
 - **Nothing stays behind.** Processes that a program started end when it ends.
 
 ## Another emulator
@@ -117,11 +297,12 @@ members of a `VM`. A test checks the list.
 |---|---|
 | `write`, `run` | Put a file in the guest; run a command there and give `status` and `out` |
 | `debug` | Load a program and stop at its first instruction, with every register but `sp` 0 |
-| `resume` | Run on. With `calls`, stop before the next system call. Gives `stopped` or `ended` |
-| `step`, `stepNow`, `settle` | One instruction: waiting if needed; without waiting; the rest of a step that `stepNow` could not finish |
-| `abandon` | End a paused program |
-| `finished` | Note how a program ended, or that its time ran out |
-| `breathe`, `halt` | Let the page's messages in; when `halt` is true, throw `Stopped` |
+| `resume` | Run on. With `calls`, stop before the next system call |
+| `step`, `stepNow` | One instruction: waiting if needed; without waiting |
+| `follow` | Go on with what `resume`, `step` or `stepNow` could not finish. These give `stopped`, `waiting`, `running` or `ended` |
+| `input`, `endInput`, `interrupt` | Type into the program, end its input, send it Ctrl+C |
+| `abandon` | End a program that has not ended |
+| `breathe`, `halt`, `hurry` | Let the page's messages in; when `halt` is true, throw `Stopped`; when `hurry` is true, `follow` gives `running` at once |
 | `pc`, `reg`, `regs`, `setReg` | Read and set registers |
-| `live`, `end`, `text`, `cut` | Whether a program is paused, how it ended, what it printed |
+| `live`, `end`, `out`, `text`, `cut` | Whether a program is there, how it ended, what it printed (`out` as bytes) |
 | `restore` | Go back to the saved machine |

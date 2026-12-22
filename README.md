@@ -4,8 +4,9 @@ A small RISC-V Linux system that runs in the browser. Courses use it to assemble
 run and step through RISC-V programs. The page gets registers, output and
 messages. It does not see Linux or the emulator.
 
-Nothing is released yet.
-
+Nothing is released yet. A release will hold every file and its complete source, and the
+runtime's own site will serve it. A course starts it from there. A course must not carry
+copies of these files, because each copy needs its notices and its source beside it.
 ## What is inside
 
 | Part | Version | Licence |
@@ -32,8 +33,14 @@ Apache-2.0 with the LLVM exception, and public domain). The licence texts are in
 | `runtime/firmware/`, `runtime/guest/` | Boot loader, helper program, kernel and BusyBox settings |
 | `runtime/js/` | The page's side. [INTERFACE.md](runtime/js/INTERFACE.md) is what lessons rely on |
 | `runtime/tools/` | Saves the machine, collects and checks sources, lists release files |
-| `release/assets.json` | Every file a release must carry |
-| `tests/` | The engine's tests, the comparison with QEMU, and checks of this repository |
+| `release/components.json`, `licences.json` | Every part: its files, licences, notices and source files |
+| `release/assets.json` | The built files and their SHA-256 |
+| `release/site.json` | The version, and where it is served |
+| `release/manifest.json` | The next release, or `null` |
+| `release/hosted.json`, `suspended.json`, `reasons.json`, `rights.json` | Which versions the site serves, and why others not |
+| `release/consumers.json` | The courses that use this runtime |
+| `tools/release/` | Makes, publishes and watches a release. See [its README](tools/release/README.md) |
+| `tests/` | The tests of the engine and of the frame, a check in a browser, the comparison with QEMU, and checks of this repository |
 
 No binary and no third-party archive is in git. They are release files.
 
@@ -50,20 +57,29 @@ The result is in `out/runtime/`. The same tools give the same bytes each time.
 `runtime/tools/versions.txt` lists the versions. The build stops when a compiler,
 Emscripten or gzip package differs from the list, because a release publishes the
 source of that exact compiler. For a test only, `ALLOW_OTHER_TOOLS=1` turns the
-stop into a warning. For a release, also run:
+stop into a warning. To make the files of a release here, also run:
 
 ```sh
 node runtime/tools/verify-sources.mjs    # check the archives with their publishers
 node runtime/tools/assets.mjs            # update release/assets.json, then commit it
-runtime/tools/collect-source.sh          # gather the source files and licence texts
+runtime/tools/collect-source.sh          # gather the source files, check the licence texts
 ```
 
 ## Test
 
 ```sh
-node --test tests/tree.test.mjs tests/engine.test.mjs
+node --test tests/tree.test.mjs tests/engine.test.mjs tests/frame.test.mjs
+python3 -B -m unittest discover -s tools/release
 node tests/qemu/compare.mjs
+npm ci --prefix tests/browser                                  # once
+runtime/tools/collect-source.sh own                            # needs a clean commit
+python3 -B tools/release/make.py folder out/runtime out/source v0.1.0-rc.1 "$(git rev-parse HEAD)" made
+CHROMIUM=/usr/bin/google-chrome node tests/browser/check.mjs made/site
 ```
+
+The browser check uses the version folder that a release would serve, as a course
+does: a first visit, a visit from kept files, one with no network, typed input, Stop, a
+damaged copy, a withdrawn version, and files that are missing or do not come.
 
 ## The comparison with QEMU
 
@@ -130,6 +146,9 @@ Where our own code comes from:
 
 - The boot loader, the helper program, the browser front end, the page code, the
   build scripts and the tests were written for this repository.
+- `frame.html`, `frame.mjs`, `sw.js`, `download.mjs` and `tests/frame.test.mjs` began as
+  files of `snowch-labs/runtime-linux`, which is MIT too. Each one says so.
+- The tools in `tools/release/` were ported from the same repository.
 - The patches to TinyEMU were written for this repository too. They change
   TinyEMU's files and keep its MIT licence.
 - The random numbers in `tests/qemu/groups.mjs` come from "mulberry32", a small

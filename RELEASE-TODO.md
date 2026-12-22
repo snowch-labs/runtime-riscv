@@ -5,33 +5,39 @@ that does it.
 
 ## Files on the release
 
-- [ ] `inventory.json`
-- [ ] `SHA256SUMS` over every page file and source file. Today it covers the source folder only.
-- [ ] The offline archive, with `OFFLINE.md`
-- [ ] Build and relinking instructions as a readable file of their own
+- [x] `inventory.json`
+- [x] `SHA256SUMS` over every page file and source file
+- [x] The offline archive, with `OFFLINE.md`
+- [x] Build and relinking instructions as a readable file of their own
 - [x] Source for Emscripten's support code
-- [ ] An attestation for every file, made before anything is public
-- [ ] Check the file names. GitHub changes some characters in the names of release files, and Ubuntu's names have a `~`. The `.dsc` files and `SHA256SUMS` name the files as Ubuntu does.
+- [x] An attestation for every file, made before anything is public
+- [x] File names that GitHub keeps. A `~` becomes a dot, and `BUILD.md` says how to change it back.
 
 ## Files on the site
 
-- [ ] The notices page, static HTML
-- [ ] `frame.html` with its module, `sw.js`, `offline-manifest.json` (core set, notices first), `status.json` and the list of versions
-- [ ] The runtime is served from its own release. A course must not carry runtime files. State this in the README and in the shared contract.
-- [ ] A comment at the top of each module with the addresses of the notices and of the release, and the same addresses in a file inside the guest
+- [x] The notices page, static HTML
+- [x] `frame.html` with its module, and `sw.js`, which keeps the notices before any other file
+- [x] `offline-manifest.json` (core set)
+- [x] `status.json` and the list of versions
+- [ ] The runtime is served from its own release. A course must not carry runtime files. The README says so. The shared contract must say it too.
+- [x] A comment at the top of each module with the addresses of the notices and of the release
+- [x] The same addresses in a file inside the guest
 
 ## Records in the repository
 
-- [ ] `release/manifest.json`, `hosted.json`, `suspended.json`, `licences.json`, a component list and the list of known consumers
-- [ ] Lasting addresses for the files from Ubuntu, whose archive removes old versions. Launchpad keeps them.
+- [x] `licences.json` and a component list
+- [x] `release/manifest.json`, `hosted.json`, `suspended.json` and the list of known consumers
+- [ ] Lasting addresses for the files from Ubuntu, whose archive removes old versions. Launchpad keeps them. `sources.json` has the addresses. Nobody has fetched a file from one yet.
 
 ## Workflows
 
-- [ ] The release is built from its tag on a clean machine
-- [ ] The release workflow enforces the exact tool versions. It never sets `ALLOW_OTHER_TOOLS`, which the `qemu` check does.
-- [ ] Release, Pages, and a weekly check that every source file can still be fetched without signing in, also before Pages goes live
-- [ ] The release build stops on other bytes. `node runtime/tools/assets.mjs --compare` fails on other bytes.
-- [ ] The release build accepts only the reviewed snapshot, by its SHA-256
+- [x] The release is built on a clean machine from the commit that its tag names
+- [x] The release workflow enforces the exact tool versions. It never sets `ALLOW_OTHER_TOOLS`, which the `qemu` check does.
+- [x] Release, Pages, and a weekly check that every source file can still be fetched without signing in, also before Pages goes live
+- [x] The release build stops on other bytes. `node runtime/tools/assets.mjs --compare` fails on other bytes.
+- [x] The release build accepts only the reviewed snapshot, by its SHA-256
+
+The three workflows have run only in tests with a stand-in for GitHub. The first real run is the release itself.
 
 ## Shared contract
 
@@ -44,10 +50,11 @@ that does it.
 
 ## The runtime
 
-- [ ] Compare compressed instructions, misaligned addresses and paging with QEMU. Paging needs QEMU's system mode.
-- [ ] Make `getrandom` quick: call it once in `runtime/tools/mksnap.mjs` before the machine is saved. This changes the snapshot, so do it with its next rebuild.
+- [x] Compare compressed instructions and misaligned addresses with QEMU
+- [ ] Compare paging with QEMU. It needs QEMU's system mode.
+- [x] Make `getrandom` quick
 - [ ] Move the trial lesson pages to the new engine. They still use an older copy, without the time-limit fix and `stop`.
-- [ ] Typed input. The time a program waits for the learner must not count towards its limit.
+- [x] Typed input. The time a program waits for the learner does not count towards its limit.
 - [ ] Try it on real phones, Safari, Firefox and with a screen reader
 
 ## Reviews

@@ -5,7 +5,8 @@
 export const REG = ['zero','ra','sp','gp','tp','t0','t1','t2','s0','s1','a0','a1','a2','a3','a4','a5','a6','a7',
   's2','s3','s4','s5','s6','s7','s8','s9','s10','s11','t3','t4','t5','t6'];
 const SLICE = 2_000_000;           // instructions between looks at the clock
-const BREAK = 4, CALLS = 8;        // the emulator's ways to stop a program (rv_dbg.h)
+const BACK = 2, BREAK = 4, CALLS = 8;   // the emulator's ways to stop a program (rv_dbg.h)
+const A0 = 10 * 8, A7 = 17 * 8;    // where two registers are, in bytes
 const TURN = 30;                   // milliseconds of work before the page's messages get a turn
 export const OUTPUT_LIMIT = 65536;
 
@@ -23,12 +24,12 @@ export class VM {
   static async create(factory, options = {}) {
     const vm = new VM();
     vm.fresh();
-    vm.log = ''; vm.halt = false; vm.turn = performance.now();
+    vm.log = ''; vm.halt = vm.hurry = false; vm.turn = performance.now();
     vm.M = await factory({onconsole: bytes => vm.console(bytes), print: s => { vm.log += s + '\n'; }, printErr: s => { vm.log += s + '\n'; }, ...options});
     return vm;
   }
 
-  fresh() { this.buffer = ''; this.frames = []; this.inRun = false; this.live = false; this.out = ''; this.cut = false; this.mark = '\x01E'; }
+  fresh() { this.buffer = ''; this.frames = []; this.inRun = false; this.live = this.away = this.reading = false; this.out = ''; this.cut = false; this.room = OUTPUT_LIMIT; this.mark = '\x01E'; }
 
   put(bytes) {
     const at = this.M._malloc(bytes.length || 1);
@@ -55,14 +56,14 @@ export class VM {
       const at = this.buffer.indexOf('\x01');
       const plain = at < 0 ? this.buffer : this.buffer.slice(0, at);
       if (this.inRun) {
-        if (this.out.length + plain.length > OUTPUT_LIMIT) this.cut = true;
-        this.out = (this.out + plain).slice(0, OUTPUT_LIMIT);
+        if (this.out.length + plain.length > this.room) this.cut = true;
+        this.out = (this.out + plain).slice(0, this.room);
       } else this.log = (this.log + plain).slice(-20000);
       if (at < 0) { this.buffer = ''; return; }
       this.buffer = this.buffer.slice(at);
       if (this.inRun) {
         if (this.buffer.length < this.mark.length && this.mark.startsWith(this.buffer)) return;
-        if (!this.buffer.startsWith(this.mark)) { if (this.out.length < OUTPUT_LIMIT) this.out += '\x01'; else this.cut = true; this.buffer = this.buffer.slice(1); continue; }
+        if (!this.buffer.startsWith(this.mark)) { if (this.out.length < this.room) this.out += '\x01'; else this.cut = true; this.buffer = this.buffer.slice(1); continue; }
         const end = this.buffer.indexOf('\n');
         if (end < 0) return;
         this.frames.push({kind: 'E', value: this.buffer.slice(this.mark.length, end)});
@@ -116,10 +117,11 @@ export class VM {
     for (;;) {
       const at = this.frames.findIndex(frame => kinds.includes(frame.kind));
       if (at >= 0) return this.frames.splice(0, at + 1).pop();
-      const state = this.M._rv_tick(SLICE, 1);
+      // Time jumps over a sleep. It stands still while the program waits for a line.
+      const state = this.M._rv_tick(SLICE, this.reading ? 0 : 1);
       if (state === 2) return {kind: 'stop'};
       if (state === 1 && !this.frames.length) return {kind: 'idle'};
-      if (performance.now() - start > limit) return {kind: 'timeout'};
+      if (this.hurry || performance.now() - start > limit) return {kind: 'timeout'};
       await this.breathe();
     }
   }
@@ -132,17 +134,20 @@ export class VM {
     if (reply.kind !== 'W') throw Error('The machine did not take the file.');
   }
 
-  async run(command, {shell = false, limit} = {}) {
+  // room: how much output to keep.
+  async run(command, {shell = false, limit, room = OUTPUT_LIMIT} = {}) {
+    this.room = room;
     this.command(shell ? 'S' : 'X', command);
     const reply = await this.until('E', limit);
     if (reply.kind !== 'E') throw Error(`${command.split(' ')[0]} did not finish (${reply.kind}).`);
     this.finished(reply);
-    return {status: this.end.status ?? 128 + this.end.signal, out: this.text()};
+    return {status: this.end.status ?? 128 + this.end.signal, out: this.text(), memory: this.end.memory};
   }
 
   // Load a program and stop at its first instruction.
   async debug(path) {
     this.M._rv_watch(0); this.M._rv_dbg(0, 0);
+    this.room = OUTPUT_LIMIT;
     this.command('D', path);
     const reply = await this.until('G');
     if (reply.kind !== 'G') throw Error('The program did not load.');
@@ -166,41 +171,68 @@ export class VM {
   }
 
   finished(reply) {
-    this.live = false;
-    // 's' and a number: a signal ended the program. Otherwise its exit status.
-    this.end = reply.kind !== 'E' ? {lost: reply.kind} :
-      reply.value[0] === 's' ? {signal: Number(reply.value.slice(1))} : {status: Number(reply.value)};
+    this.live = this.away = false;
+    if (reply.kind !== 'E') { this.end = {lost: reply.kind}; return 'ended'; }
+    // 's' and a number: a signal ended the program. Otherwise its exit status. Then 'm' if
+    // Linux ran out of memory, and ended the program or something that it started.
+    const [how, memory] = reply.value.split(' ');
+    this.end = {...(how[0] === 's' ? {signal: Number(how.slice(1))} : {status: Number(how)}), ...(memory && {memory: true})};
     return 'ended';
   }
 
-  // One instruction of the program. Returns 'stopped' (more to run) or 'ended'.
-  stepNow() { return this.live && this.M._rv_step() === 0; }   // the usual case, without waiting
+  // step(), resume() and follow() say how far the program came:
+  //   stopped   it is at its next instruction
+  //   waiting   it is reading, and there is no input for it. Call input() or endInput(), then follow()
+  //   running   the time is over and it is not. follow() goes on with it
+  //   ended     see this.end
+  // One instruction.
+  stepNow() {                                                  // the usual case, without waiting
+    if (!this.live) return false;
+    // Is this read or readv (calls 63 and 65) from input 0? Only looked at when the program does not come back.
+    const at = this.M._rv_regs(), memory = this.M.HEAPU8, call = memory[at + A7];
+    this.reading = (call === 63 || call === 65) && !memory[at + A7 + 1] && !memory[at + A0] && !memory[at + A0 + 1];
+    return this.M._rv_step() === 0;
+  }
   async step(limit) {
     if (!this.live) return 'ended';
-    return this.stepNow() ? 'stopped' : this.settle(limit);
-  }
-  // stepNow() began a system call or a fault. Wait until the program is back, or over.
-  async settle(limit) {
-    const reply = await this.until('E', limit);
-    this.M._rv_dbg(0, 0);
-    return reply.kind === 'stop' ? 'stopped' : this.finished(reply);
+    return this.stepNow() ? 'stopped' : this.follow(limit);
   }
 
   // Run on to the program's next system call (when asked for), its end or the time limit.
   async resume(limit, {calls = false} = {}) {
     if (!this.live) return 'ended';
+    this.reading = false;
     this.M._rv_dbg(calls ? CALLS : 0, 0);
-    const reply = await this.until('E', limit);
-    this.M._rv_dbg(0, 0);
-    return reply.kind === 'stop' ? 'stopped' : this.finished(reply);
+    return this.follow(limit);
   }
 
-  // End a paused program: send it to address 0, and Linux stops it.
+  // Go on with what stepNow(), step() or resume() began.
+  async follow(limit) {
+    if (!this.live) return 'ended';
+    const reply = await this.until('E', limit);
+    this.away = reply.kind === 'timeout' || reply.kind === 'idle' && this.reading;
+    if (this.away) return reply.kind === 'idle' ? 'waiting' : 'running';
+    this.M._rv_dbg(0, 0);
+    if (reply.kind !== 'stop') return this.finished(reply);
+    return 'stopped';
+  }
+
+  // For a program that is waiting or running. The helper passes these on.
+  input(text) { const bytes = new TextEncoder().encode(text); this.send(`I${bytes.length}\n`); this.send(bytes); }
+  endInput() { this.send('Z\n'); }
+  interrupt() { this.send('C\n'); }
+
+  // End the program.
   async abandon() {
     if (!this.live) return;
-    this.M.HEAPU64[this.M._rv_pc() >> 3] = 0n;
-    await this.resume(2000);
-    if (this.end.lost) throw Error('The paused program did not stop.');
+    // At an instruction: send it to address 0, and Linux stops it before it does anything
+    // more. Inside a system call that does not work, so the helper ends it.
+    if (this.away) this.send('K\n'); else this.M.HEAPU64[this.M._rv_pc() >> 3] = 0n;
+    this.M._rv_dbg(0, 0);
+    this.reading = false;
+    const reply = await this.until('E', 2000);
+    this.finished(reply);
+    if (this.end.lost) throw Error('The program did not stop.');
   }
 
   pc() { return this.M.HEAPU64[this.M._rv_pc() >> 3]; }

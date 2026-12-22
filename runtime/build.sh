@@ -109,9 +109,10 @@ image() {
   no_paths "$B/fw.bin" "$B"/bin/{Image,init,busybox,as,ld,objdump} "$OUT"/rvemu.{mjs,wasm}
   local r=$B/root; rm -rf "$r"; mkdir -p "$r"/{bin,sbin,dev,proc,sys,tmp,root,work,usr/bin,etc}
   cp "$B/bin/init" "$r/init"; cp "$B/bin/busybox" "$r/bin/"; cp "$B"/bin/{as,ld,objdump} "$r/usr/bin/"
-  for a in $(sed -n 's/^CONFIG_\([A-Z]*\)=y$/\1/p' "$HERE/guest/busybox.config" | tr A-Z a-z); do
-    case $a in static|lfs|ash|feature*) ;; *) ln -s busybox "$r/bin/$a";; esac; done
   ln -s busybox "$r/bin/sh"
+  # Anyone who has only the saved machine can find its source (runtime release contract, section 2).
+  mkdir -p "$r/usr/share/doc/runtime-riscv"
+  node "$HERE/tools/site.mjs" source >"$r/usr/share/doc/runtime-riscv/SOURCE.txt"
   find "$r" -exec touch -h -d @$SOURCE_DATE_EPOCH {} +
   (cd "$r"; find . | sort | fakeroot cpio -o -H newc -R 0:0 --reproducible --quiet) >"$B/bin/initramfs.cpio"
 }
