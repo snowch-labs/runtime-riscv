@@ -5,6 +5,7 @@ import copy
 import html.parser
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -296,14 +297,19 @@ class Release(Temp):
             (folder/name).write_bytes(kept)
 
     def test_make_refuses(self):
-        def run(version=fx.VERSION, pin=fx.sha(fx.STATE), size=len(fx.STATE), built=None, sources=None):
+        def run(version=fx.VERSION, pin=fx.sha(fx.STATE), size=len(fx.STATE), built=None, sources=None, root=None):
             shutil.rmtree(self.tmp/'a', ignore_errors=True)
             return make.make(fx.write(self.tmp/'a/r', {**fx.BUILT, **(built or {})}),
                              fx.write(self.tmp/'a/s', {**fx.SOURCES, **(sources or {})}), version, fx.COMMIT, pin, size,
-                             self.tmp/'a/out', fx.SITE, fx.policy(self.tmp/'policy'), fx.write(self.tmp/'root', fx.ROOT))
+                             self.tmp/'a/out', fx.SITE, fx.policy(self.tmp/'policy'),
+                             fx.write(self.tmp/'root', {**fx.ROOT, **(root or {})}))
         run()
         for message, change in (('not the reviewed one', dict(pin='0' * 64)), ('not the reviewed one', dict(size=1)),
                                 ('not the reviewed one', dict(built={'machine.gz': b'other'})),
+                                ('rvemu.wasm is not the reviewed one', dict(built={'rvemu.wasm': b'\0asX'})),
+                                ('rvemu.mjs is not the reviewed one', dict(built={'rvemu.mjs': b'export default 2;\n'})),
+                                ('machine.json is not the reviewed one', dict(built={'machine.json': b'[]'})),
+                                ('Unexpected release/assets.json', dict(root={'release/assets.json': b'{"built": []}'})),
                                 ('names v0.1.0-rc.1 in its SOURCE.txt', dict(version='v0.1.0-rc.2')),
                                 ('Unexpected files in the build', dict(built={'more.wasm': b''})),
                                 ('differs from its pin', dict(sources={'linux.tar.xz': b'x'})),
@@ -343,6 +349,28 @@ class Release(Temp):
             t.addfile(item, io.BytesIO(b'x'))
         with self.assertRaisesRegex(ValueError, 'Unexpected member'):
             archive.check(extra, srcs, release, fx.SITE)
+        # One byte of one member, with every name and size the same.
+        whole = tar.read_bytes()
+        for data in (fx.STATE, fx.KERNEL):
+            at = whole.index(data)
+            extra.write_bytes(whole[:at] + b'!' + whole[at + 1:])
+            with self.assertRaisesRegex(ValueError, 'Member differs'):
+                archive.check(extra, srcs, release, fx.SITE)
+
+    def test_the_archive_holds_nothing_of_the_build(self):
+        # No time, user or mode of the files it was made from.
+        out, _ = fx.made(self.tmp)
+        folder = fx.folder(out)
+        for path in (*folder.rglob('*'), *(out/'sources').iterdir()):
+            os.utime(path, (1, 1))
+            path.chmod(0o700)
+        again = self.tmp/'again.tar'
+        archive.build(folder, out/'sources', out/'release', again, fx.SITE)
+        self.assertEqual(again.read_bytes(), (out/'release'/TAR).read_bytes())
+        with tarfile.open(again) as t:
+            for item in t:
+                self.assertEqual((item.mtime, item.uid, item.gid, item.uname, item.gname), (0, 0, 0, '', ''))
+                self.assertEqual(item.mode, 0o755 if item.name.endswith('/preview.py') else 0o644)
 
     def test_preview_serves_only_the_checked_archive_on_loopback(self):
         out, _ = fx.made(self.tmp)

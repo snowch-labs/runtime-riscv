@@ -51,7 +51,9 @@ POLICY = {
 }
 TEXTS = {'GPL-2.0-only': 'licences/GPL-2.0.txt', 'MIT': 'licences/MIT.txt', 'LGPL-2.1-or-later': 'licences/LGPL-2.1.txt'}
 ROOT = {'LICENSE': b'MIT licence\n', 'licences/GPL-2.0.txt': b'GPL-2 text\n', 'licences/linux.txt': b'linux notice\n',
-        'licences/LGPL-2.1.txt': b'LGPL text\n'}
+        'licences/LGPL-2.1.txt': b'LGPL text\n',
+        'release/assets.json': json.dumps({'built': [{'file': n, 'size': len(b), 'sha256': hashlib.sha256(b).hexdigest()}
+                                                     for n, b in BUILT.items()]}).encode()}
 DIRECTIONS = (f'// runtime-riscv {VERSION}\n// Notices and source: https://snowch-labs.github.io/runtime-riscv/{VERSION}/index.html\n'
               f'// Release page: https://github.com/snowch-labs/runtime-riscv/releases/tag/{TAG}\n').encode()
 

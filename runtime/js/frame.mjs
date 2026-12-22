@@ -282,6 +282,8 @@ export const CALM_MS = 3000;
 
 // How long a start with kept or saved files waits for status.json.
 export const STATUS_MS = 4000;
+// How long a file that came waits for the manifest, to be checked against it.
+export const MANIFEST_MS = 4000;
 
 class Refused extends Error {
   constructor(code, message, detail) {
@@ -321,7 +323,17 @@ export function commands(env) {
       calm();
     }
   }
-  const exists = async (cache = name) => (await env.caches.keys()).includes(cache);
+  // A browser can refuse storage: its settings, or a private window. Then every use of
+  // caches throws, or there is no caches at all. Nothing is kept then, and Linux starts.
+  const names = async () => { try { return await env.caches.keys(); } catch { return []; } };
+  const exists = async (cache = name) => (await names()).includes(cache);
+  async function writable(cache) {
+    try { return await env.caches.open(cache); } catch (error) {
+      if (error?.name === 'QuotaExceededError') throw error;
+      throw new Refused('no-storage', 'This browser does not let this page save files, so nothing was saved. ' +
+        'Its settings or a private window can cause that. Linux works without it, with a connection.');
+    }
+  }
   const settings = async () => (await exists(SETTINGS)) ? env.caches.open(SETTINGS) : null;
   async function keeping() {
     const hit = await (await settings())?.match(keepKey(base));
@@ -406,7 +418,7 @@ export function commands(env) {
   async function begin(progress, signal) {
     if (running) return {version, restored: true, already: true};
     const {saved, kept, manifest: own, cache} = await state();
-    let judged = null, checked = null, late = false;
+    let judged = null, checked = null, late = false, listed = own;
     if (cache && (await cache.keys()).length) {
       const read = await readStatus(base, version, env.fetcher, STATUS_MS);
       judged = judge(read.entry);
@@ -414,7 +426,7 @@ export function commands(env) {
       late = read.late === true;
       const started = Date.now();
       // A cache without its manifest is checked against the site's.
-      const manifest = own ?? await liveManifest();
+      const manifest = listed = own ?? await liveManifest();
       if (!manifest) throw new Refused('damaged', 'The kept files of this version have no offline manifest, so ' +
         'they cannot be checked. Connect to the internet, or remove them.', {damaged: [MANIFEST]});
       const bad = await damagedFiles(base, manifest, cache);
@@ -426,7 +438,9 @@ export function commands(env) {
     if (signal.aborted) throw Error('Stopped');
     try {
       machine = await env.launch({onCrash: (error) => running ? crash(error) : void (early = error),
-        onNetwork: (event) => env.emit?.({event: 'network', ...event}), progress, signal});
+        onNetwork: (event) => env.emit?.({event: 'network', ...event}), progress, signal,
+        // On a first visit it comes beside the files of the machine.
+        manifest: listed ?? liveManifest()});
       if (signal.aborted) machine.close();
       if (early) { machine.close(); throw early; }
     } catch (error) {
@@ -464,7 +478,7 @@ export function commands(env) {
       const total = manifest ? totals(manifest) : null;
       const sets = manifest ? await setsHeld(base, manifest, cache) : null;
       const others = [];
-      for (const cache of await env.caches.keys()) {
+      for (const cache of await names()) {
         if (!cache.startsWith('runtime ' + new URL('../', base).href) || cache === name) continue;
         const folder = cache.slice('runtime '.length);
         const v = new URL(folder).pathname.split('/').at(-2);
@@ -493,7 +507,7 @@ export function commands(env) {
       const {buffer: manifestBytes} = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher});
       const manifest = readManifest(manifestBytes, version);
       const sets = asked ? merge(before.chosen, names, manifest) : before.chosen;
-      const cache = await open(), seen = removals;
+      const cache = await writable(name), seen = removals;
       await cache.put(consentKey(base), new Response(JSON.stringify({sets}), {headers: {'content-type': 'application/json'}}));
       const result = await save({base, manifestBytes, manifest: {...manifest, files: chosen(manifest, sets)}, cache,
         fetcher: env.fetcher, progress, gone: () => removals !== seen});
@@ -515,7 +529,7 @@ export function commands(env) {
       if (!env.activated()) throw new Refused('needs-user-action', 'Removing saved files needs the learner to ask for it.');
       const target = v === undefined || v === version ? name : other(v).cache;
       if (target === name) removals++;
-      return {removed: await env.caches.delete(target)};
+      return {removed: await exists(target) && await env.caches.delete(target)};
     },
     // Turn keeping as you go on or off for every version of this runtime,
     // on the learner's request: the setting is the learner's answer.
@@ -523,7 +537,7 @@ export function commands(env) {
       if (typeof on !== 'boolean') throw new Refused('bad-request', 'keep needs on: true or false.');
       if (!env.activated()) throw new Refused('needs-user-action',
         'Changing the keep setting needs the learner to ask for it: call keep from a click.');
-      const cache = await env.caches.open(SETTINGS);
+      const cache = await writable(SETTINGS);
       await cache.put(keepKey(base), new Response(JSON.stringify({on}), {headers: {'content-type': 'application/json'}}));
       return {keep: on};
     },
@@ -583,7 +597,8 @@ export function serve(port, handlers) {
       const result = await handlers[cmd](args || {}, (done, total) => port.postMessage({id, progress: [done, total]}));
       port.postMessage({id, ok: true, result});
     } catch (error) {
-      port.postMessage({id, ok: false, code: error?.code || 'failed', error: String(error?.message || error),
+      // The code of a browser's own error is a number, or none.
+      port.postMessage({id, ok: false, code: typeof error?.code === 'string' ? error.code : 'failed', error: String(error?.message || error),
         detail: error?.detail ?? null});
     }
   };
@@ -592,6 +607,7 @@ export function serve(port, handlers) {
 // Register the worker, but let a start go on without it: a worker file that
 // fails or never arrives must not stop Linux. The next visit keeps.
 export async function workerReady(container, {sleep = wait, ms = 10000, tries = 3} = {}) {
+  if (!container) return false;                        // some private windows have none
   const register = async () => {
     for (let n = 1; ; n++) {
       try {
@@ -612,12 +628,24 @@ export async function workerReady(container, {sleep = wait, ms = 10000, tries = 
 // Start the machine in a worker of its own. First fetch its modules with time limits and
 // retries: a browser gives an import neither. The worker then takes the bytes from the
 // service worker's cache or the browser's. loadMs is for that step alone.
-export async function launch(base, {onCrash, onNetwork, progress, signal}, {fetcher = fetch, loadMs = 30000,
+// Each file is checked against the manifest (or a promise of it), so that a wrong one that the
+// browser holds is not used again and again. Without a manifest, only a web page is noticed.
+export async function launch(base, {onCrash, onNetwork, progress, signal, manifest}, {fetcher = fetch, loadMs = 30000, manifestMs = MANIFEST_MS,
   create = (url) => new Worker(url, {type: 'module'}), ...options} = {}) {
-  const late = network(onNetwork);
+  const late = network(onNetwork), listed = Promise.resolve(manifest).catch(() => null);
+  const row = async (name) => {
+    let timer;
+    const m = await Promise.race([listed, new Promise((done) => { timer = setTimeout(done, manifestMs, null); })]);
+    clearTimeout(timer);
+    return globalThis.crypto?.subtle && m?.files.find((f) => f.path === name);
+  };
+  const check = (name) => async (buffer) => {
+    const entry = await row(name);
+    return entry ? matches(entry, buffer) : isScript(buffer);
+  };
   try {
     await Promise.all(START_MODULES.map((name) => download(new URL(name, base).href,
-      {fetcher, onState: late(name), check: isScript, stop: signal, ...options})));
+      {fetcher, onState: late(name), check: check(name), stop: signal, ...options})));
   } catch (error) {
     throw Object.assign(Error(String(error?.message || error)), {code: 'network', path: String(error?.url).slice(base.length), wrong: error?.wrong});
   }
@@ -669,7 +697,7 @@ export async function launch(base, {onCrash, onNetwork, progress, signal}, {fetc
   try {
     await loaded;
     clearTimeout(timer);
-    machine.times = await machine.ask('start', null, progress);
+    machine.times = await machine.ask('start', {info: (await row('machine.json'))?.sha256}, progress);
     return machine;
   } catch (error) {
     clearTimeout(timer);
@@ -690,13 +718,22 @@ export function controlled(container, ms = 4000) {
   });
 }
 
+// Whether a message may open a port: only from the page that embeds this one, or from this
+// page when it is not framed, and only from the same origin.
+export const mayConnect = (event, origin, parent) => event.origin === origin && event.source === parent &&
+  event.data?.type === 'connect' && Boolean(event.ports?.[0]);
+
 function page() {
   const base = new URL('./', import.meta.url).href;
   const version = new URL(base).pathname.split('/').at(-2);
   const runtimeName = new URL(base).pathname.split('/').at(-3);
-  const ready = workerReady(navigator.serviceWorker);
+  // Neither has to be there. Linux then starts, and nothing is kept.
+  const {serviceWorker} = navigator;
+  let caches;
+  try { caches = globalThis.caches; } catch { /* refused by the browser's settings */ }
+  const ready = workerReady(serviceWorker);
   const ports = new Set();
-  const calm = () => navigator.serviceWorker.controller?.postMessage({type: 'runtime-calm'});
+  const calm = () => serviceWorker?.controller?.postMessage({type: 'runtime-calm'});
   addEventListener('pagehide', calm);
   const handlers = commands({
     base, version, runtime: runtimeName, caches, storage: navigator.storage, fetcher: (...a) => fetch(...a),
@@ -705,7 +742,7 @@ function page() {
     offline: isOffline,
     calm,
     launch: async (events) => {
-      if (await ready) await controlled(navigator.serviceWorker);
+      if (await ready) await controlled(serviceWorker);
       return launch(base, events);
     },
   });
@@ -730,9 +767,7 @@ function page() {
     }
   });
   addEventListener('message', (event) => {
-    // Only the embedding page, or this page when it is not framed, may connect.
-    if (event.origin !== location.origin || event.source !== parent || event.data?.type !== 'connect' ||
-        !event.ports[0]) return;
+    if (!mayConnect(event, location.origin, parent)) return;
     ports.add(event.ports[0]);
     serve(event.ports[0], handlers);
     event.ports[0].postMessage({id: 0, ok: true, result: {connected: true, version}});
@@ -740,4 +775,4 @@ function page() {
   if (parent !== window) parent.postMessage({type: 'runtime-frame-ready', version}, location.origin);
 }
 
-if (globalThis.document && globalThis.navigator?.serviceWorker) page();
+if (globalThis.document) page();

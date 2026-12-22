@@ -3,7 +3,8 @@
 """Turn the built runtime and its source files into the release's files: Pages folder, source files, inventory, archive.
 
 Inputs, each checked, failing closed:
-- RUNTIME: the four files that runtime/build.sh made;
+- RUNTIME: the four files that runtime/build.sh made. For a release each one
+  must have the reviewed bytes, which release/assets.json lists;
 - SOURCES: the files that runtime/tools/collect-source.sh made, under their
   release names. Each publisher's archive must match runtime/sources.json;
 - VERSION and COMMIT, the release commit;
@@ -37,12 +38,17 @@ import offline_files
 STATE = 'machine.gz'
 
 
-def machine(runtime, pin, size):
-    """The built machine is the reviewed one."""
+def machine(runtime, pin, size, root):
+    """The built files are the reviewed ones: the machine by its pin, and all four by release/assets.json."""
     require(common.DIGEST.fullmatch(pin) and isinstance(size, int) and size > 0, 'Unexpected machine pin')
     state = Path(runtime)/STATE
     require(state.is_file() and state.stat().st_size == size and common.sha256_file(state) == pin,
             STATE + ' is not the reviewed one')
+    listed = {r['file']: (r['size'], r['sha256']) for r in common.read_json(root/'release'/'assets.json')['built']}
+    require(set(listed) == set(offline_files.BUILT) and listed[STATE] == (size, pin), 'Unexpected release/assets.json')
+    for name, want in listed.items():
+        path = Path(runtime)/name
+        require(path.is_file() and (path.stat().st_size, common.sha256_file(path)) == want, name + ' is not the reviewed one')
     return dict(sha256=pin, size=size)
 
 
@@ -95,7 +101,7 @@ def make(runtime, sources, v, commit, pin, size, output, s=None, p=None, root=co
     """s, p and root replace the real settings in tests with small fixtures."""
     s, p = start(v, commit, output, s, p)
     output = Path(output)
-    reviewed = machine(runtime, pin, size)
+    reviewed = machine(runtime, pin, size, Path(root))
     present = sorted(x.name for x in Path(sources).iterdir())
     require(present == sorted(p[0]['sources']), f'Source files differ from the lists: {present}')
     built = digests(sources, p[0]['sources'])

@@ -248,7 +248,8 @@ async function answer(event, request, url) {
   // The folder address is the notices page, as Pages serves it.
   const path = url.origin + url.pathname === SCOPE ? SCOPE + 'index.html' : url.origin + url.pathname;
   // cacheName does not create the cache, so a visitor who keeps nothing has none.
-  const saved = await self.caches.match(path, {cacheName: CACHE});
+  // A browser that refuses storage throws here. The network then has to do.
+  const saved = await self.caches.match(path, {cacheName: CACHE}).catch(() => undefined);
   if (saved) return saved;
   // A script is small and is read whole. Everything else streams through: the page's
   // side has its own limits and counts the bytes as they come.

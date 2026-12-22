@@ -8,6 +8,7 @@
 #
 #   collect-source.sh own   only this project's own files, for tests. Not a release.
 set -euo pipefail
+umask 022   # the source archive holds file modes
 HERE=$(cd "$(dirname "$0")/.." && pwd); ROOT=$(dirname "$HERE")
 B=${BUILD:-$ROOT/build}; D=${DOWNLOADS:-$ROOT/downloads}; OUT=${OUT:-$ROOT/out}
 S=$OUT/source; L=$OUT/licences; own=${1:-}
