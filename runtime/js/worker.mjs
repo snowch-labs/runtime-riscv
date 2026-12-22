@@ -38,6 +38,7 @@ export async function handle(name, data, tell = {}) {
     try { return await starting; } catch (error) { starting = undefined; throw error; }
   }
   if (name === 'stop') return engine?.stop() ?? {stopped: false};
+  if (name === 'interrupt' && !engine) return {interrupted: false, ended: true};    // still starting
   await handle('start', null, tell);
   return engine[name](data ?? {});
 }
@@ -54,7 +55,8 @@ export function failure(error) {
 if (typeof WorkerGlobalScope !== 'undefined') {
   let chain = Promise.resolve();
   onmessage = ({data: {id, name, data}}) => {
-    if (name === 'stop' || engine?.urgent(name)) { handle(name, data).then(reply => postMessage({id, reply})); return; }
+    if (name === 'interrupt') engine?.hurry();
+    if (name === 'stop' || (engine ? engine.urgent(name) : name === 'interrupt')) { handle(name, data).then(reply => postMessage({id, reply})); return; }
     chain = chain.then(async () => {
       try { postMessage({id, reply: await handle(name, data, {part: part => postMessage({id, part}), network: event => postMessage({event: 'network', ...event})})}); }
       catch (error) { postMessage({id, ...failure(error)}); }
