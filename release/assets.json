@@ -3,8 +3,8 @@
   "runtime": [
     {
       "file": "frame.mjs",
-      "size": 37517,
-      "sha256": "b1739510dfe689db58130e1e2a0236ae241b9416ba4a38c58d0c311725c01d4d",
+      "size": 39667,
+      "sha256": "9eadfe1f40cbc73a912accaf94a20d47bc3c0b67b080b3f140ea4fa7acc187bd",
       "from": "git"
     },
     {
@@ -15,14 +15,14 @@
     },
     {
       "file": "sw.js",
-      "size": 11948,
-      "sha256": "98616b11264aee1b6e2abcfa3a6317b6d529c494f62619ce27949c217dda93a1",
+      "size": 12048,
+      "sha256": "8447fdbf323105ee775caf39965a20aecd8fdcde4a57f4b83487b61584259a17",
       "from": "git"
     },
     {
       "file": "worker.mjs",
-      "size": 4407,
-      "sha256": "93e475bcc57b9315324d5c7491af8cf2730c5721951b25962185fae7f8e7e378",
+      "size": 4567,
+      "sha256": "e8ee83f5c0c2e2e09c07582e33bb98fc1f5e7a0176bbf34ddedd8613b07ac946",
       "from": "git"
     },
     {

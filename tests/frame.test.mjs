@@ -249,7 +249,7 @@ test('a start without a saved copy does not read status.json', async () => {
   const t = env();
   const started = await frame.commands(t.env).start();
   assert.deepEqual([started.saved, started.status], ['none', null]);
-  assert.equal(t.s.log.length, 0);
+  assert.deepEqual(t.s.log.map((r) => r.url), [BASE + frame.MANIFEST], 'only the list of the files');
 });
 
 test('the port answers with the result, a code or progress', async () => {
@@ -850,6 +850,79 @@ test('stop during a start ends it, and a new start does not wait for the old one
   assert.equal((await second).restored, true);
   assert.deepEqual([t.closed, t.events], [1, []]);
   await commands.run();
+});
+
+test('on a first visit each file is checked against the manifest, and a wrong one is not used', async () => {
+  const on = {onNetwork() {}, onCrash() {}}, given = manifestOf(FILES), info = given.files.find((f) => f.path === 'machine.json').sha256;
+  for (const name of frame.START_MODULES) {
+    // Half a script is a script too. Only the manifest tells. The next try goes past the browser's cache.
+    const bad = {...FILES, [name]: FILES[name].slice(0, 5)}, tries = [], sent = [];
+    const good = site(), stale = site({files: bad});
+    const fetcher = (url, init) => { if (url === BASE + name) tries.push(init.cache); return (init.cache === 'reload' ? good : stale).fetcher(url, init); };
+    const w = fakeWorker((m, reply) => { sent.push(m.data); started(m, reply); });
+    await frame.launch(BASE, {...on, manifest: Promise.resolve(given)}, {fetcher, sleep: noSleep, create: w.create});
+    assert.deepEqual([tries, sent], [[undefined, 'reload'], [{info}]]);
+    await assert.rejects(frame.launch(BASE, {...on, manifest: given}, {fetcher: stale.fetcher, sleep: noSleep}), {code: 'network', path: name, wrong: true});
+  }
+  // No manifest, or one that is late: the start goes on, and still notices a web page.
+  for (const make of [() => undefined, () => null, async () => { throw Error('gone'); }, never]) {
+    const manifest = make();
+    const w = fakeWorker(started);
+    assert.ok(await frame.launch(BASE, {...on, manifest}, {fetcher: site().fetcher, sleep: noSleep, manifestMs: 5, create: w.create}));
+    const page = site({files: {...FILES, 'vm.mjs': ' <html>'}});
+    await assert.rejects(frame.launch(BASE, {...on, manifest: null}, {fetcher: page.fetcher, sleep: noSleep, manifestMs: 5}), {path: 'vm.mjs', wrong: true});
+  }
+  // The frame hands the manifest over: its own copy when it has one, else the site's.
+  const t = env(), commands = frame.commands(t.env);
+  await commands.start();
+  assert.equal((await t.launch.manifest).files.length, COUNT);
+});
+
+test('Linux starts when the browser refuses storage, and the page hears why nothing is saved', async () => {
+  const refuse = async () => { throw new DOMException('Access is denied', 'SecurityError'); };
+  for (const caches of [{keys: refuse, open: refuse, delete: refuse, match: refuse}, undefined]) {
+    const t = env(), commands = frame.commands({...t.env, caches});
+    const hello = await commands.hello();
+    assert.deepEqual([hello.saved, hello.keep], ['none', true]);
+    const start = await commands.start();
+    assert.deepEqual([start.restored, start.saved, t.launched, t.events], [true, 'none', 1, []]);
+    await commands.run();
+    assert.deepEqual((await commands.usage()).others, []);
+    assert.deepEqual(await commands.verify(), {saved: 'none'});
+    assert.deepEqual(await commands.remove(), {removed: false});
+    await assert.rejects(commands.save({}, null, true), {code: 'no-storage', message: /nothing was saved/});
+    await assert.rejects(commands.keep({on: false}), {code: 'no-storage'});
+  }
+  assert.equal(await frame.workerReady(undefined), false, 'no service worker at all');
+  // A browser's own error has a number for a code. The page gets a name.
+  const sent = [];
+  const port = {postMessage: (m) => sent.push(m)};
+  frame.serve(port, {no: refuse});
+  await port.onmessage({data: {id: 1, cmd: 'no'}});
+  assert.equal(sent[0].code, 'failed');
+  // The service worker goes to the network.
+  const w = worker({caches: {open: refuse, all: {has: () => { throw new DOMException('no', 'SecurityError'); }}}});
+  assert.equal(await w.request(BASE + 'worker.mjs'), FILES['worker.mjs']);
+});
+
+test('only the page that embeds the frame, from the same origin, may connect', () => {
+  const parent = {}, origin = 'https://example.test', good = {origin, source: parent, data: {type: 'connect'}, ports: [{}]};
+  assert.equal(frame.mayConnect(good, origin, parent), true);
+  for (const bad of [{origin: 'https://other.test'}, {origin: 'null'}, {source: {}}, {source: null}, {data: {type: 'hello'}}, {data: null}, {ports: []}])
+    assert.equal(frame.mayConnect({...good, ...bad}, origin, parent), false, JSON.stringify(bad));
+});
+
+test('keeping turned off after the notices are kept keeps no other file', async () => {
+  const w = worker();
+  await w.request(BASE + 'worker.mjs');
+  assert.ok(w.cache().map.has(BASE + frame.MANIFEST));
+  await frame.commands({...env().env, caches: w.caches}).keep({on: false});
+  const before = [...w.cache().map.keys()];
+  assert.equal(await w.request(BASE + 'vm.mjs'), FILES['vm.mjs']);
+  assert.deepEqual([...w.cache().map.keys()], before);
+  await frame.commands({...env().env, caches: w.caches}).keep({on: true});
+  await w.request(BASE + 'vm.mjs');
+  assert.ok(w.cache().map.has(BASE + 'vm.mjs'));
 });
 
 test('a stopped start ends its downloads and its worker', async () => {

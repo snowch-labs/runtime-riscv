@@ -127,7 +127,7 @@ const steps = {
     const parts = await page.evaluate(() => steps);
     assert.ok(parts.length > 1 && parts.at(-1)[0] === 100, JSON.stringify(parts));
     // Nothing but the machine's own files was asked for up to here.
-    assert.deepEqual([...new Set(state.log)].filter(name => ![...START, 'frame.html', 'frame.mjs', 'sw.js'].includes(name)), []);
+    assert.deepEqual([...new Set(state.log)].filter(name => ![...START, 'frame.html', 'frame.mjs', 'sw.js', 'offline-manifest.json'].includes(name)), []);
     assert.deepEqual(await page.evaluate(() => caches.keys()), []);
     await settled(manifest.files.length - 1);           // all but sw.js, which only a save keeps
     const order = await page.evaluate(async () => (await (await caches.open((await caches.keys())[0])).keys()).map(r => r.url));
@@ -223,7 +223,7 @@ const steps = {
     assert.deepEqual((await events()).map(e => [e.event, e.state, e.path]), [['network', 'waiting', 'machine.gz'], ['network', 'ok', 'machine.gz']]);
   },
   async 'something else in place of a file'() {
-    for (const name of ['engine.mjs', 'rvemu.mjs', 'machine.json', 'rvemu.wasm', 'machine.gz']) for (const bad of name.endsWith('.mjs') ? ['page'] : ['page', 'half']) {
+    for (const name of ['engine.mjs', 'rvemu.mjs', 'machine.json', 'rvemu.wasm', 'machine.gz']) for (const bad of ['page', 'half']) {
       // Once: it is fetched again, and nothing else shows. Twice: the network is to blame, and nothing wrong is kept.
       await fresh(); await visit();
       state.bad[name] = [bad];
@@ -235,6 +235,24 @@ const steps = {
       assert.deepEqual([name, reply.code, reply.detail?.missing], [name, 'network', [name]], JSON.stringify(reply));
       assert.match(reply.error, /sign-in page/);
       await ask('start'); await works();
+    }
+  },
+  async 'a browser that refuses storage, or has no service worker'() {
+    for (const [storage, worker] of [[true, false], [false, true], [true, true]]) {
+      await fresh();
+      await context.addInitScript(([storage, worker]) => {
+        const refuse = () => { throw new DOMException('Access is denied', 'SecurityError'); };
+        if (storage) for (const name of ['keys', 'open', 'match', 'has', 'delete']) CacheStorage.prototype[name] = async () => refuse();
+        if (worker) delete Navigator.prototype.serviceWorker;
+      }, [storage, worker]);
+      await visit();
+      assert.equal((await ask('hello')).saved, 'none');
+      await ask('start'); await works();
+      assert.deepEqual(await events(), []);
+      if (storage) {
+        await page.click('#save');
+        await page.waitForFunction(() => /does not let this page save/.test(document.getElementById('state').textContent));
+      }
     }
   },
   async 'Stop during a start, and a new start'() {
