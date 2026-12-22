@@ -12,7 +12,7 @@
 // run them in Node with a fake cache and fetch. The page code at the end runs
 // only in a browser.
 
-import {download, isOffline, network, wait, STALL_MS, QUIET_MS} from './download.mjs';
+import {download, isOffline, isScript, network, wait, STALL_MS, QUIET_MS} from './download.mjs';
 
 export const MANIFEST = 'offline-manifest.json';
 export const STATUS = '../status.json';
@@ -122,9 +122,10 @@ export async function readStatus(base, version, fetcher = fetch, limitMs = STALL
 // keeps (save rule 9): every notice and licence row first, then the
 // manifest, then the rest, and nothing more if a notice could not be
 // saved. So an interrupted save never holds a binary without its notices,
-// and a cache that holds the manifest holds every notice.
+// and a cache that holds the manifest holds every notice. gone(): whether the
+// copy was removed meanwhile, so that there is nothing left to save into.
 export async function save({base, manifestBytes, manifest, cache, fetcher = fetch, sleep = wait,
-  concurrency = 6, progress} = {}) {
+  concurrency = 6, progress, gone = () => false} = {}) {
   const files = manifest.files;
   const stats = {files: files.length, reused: 0, fetched: 0, replaced: 0, retries: 0, errors: []};
   let done = 0, quota = false;
@@ -150,7 +151,7 @@ export async function save({base, manifestBytes, manifest, cache, fetcher = fetc
   async function each(list) {
     let next = 0;
     async function lane() {
-      while (next < list.length && !quota) {
+      while (next < list.length && !quota && !gone()) {
         const entry = list[next++];
         await one(entry).catch(failed);
         progress?.(++done, files.length);
@@ -164,9 +165,10 @@ export async function save({base, manifestBytes, manifest, cache, fetcher = fetc
       new Response(manifestBytes, {headers: {'content-type': 'application/json'}})).catch(failed);
   }
   if (!stats.errors.length) await each(files.filter((f) => !NOTICE_KINDS.includes(f.kind)));
-  const result = {...stats, complete: stats.errors.length === 0 && !quota, errors: stats.errors.slice(0, 10),
+  const result = {...stats, complete: stats.errors.length === 0 && !quota && !gone(), errors: stats.errors.slice(0, 10),
     errorCount: stats.errors.length};
   if (quota) result.code = 'quota';
+  if (gone()) result.code = 'removed';
   return result;
 }
 
@@ -265,6 +267,8 @@ export function crashed(error, offline = false) {
   if (error instanceof Refused) return {code: error.code, error: error.message, detail: error.detail};
   if (error?.code === 'network') {
     const file = error.path ? ' (' + error.path + ')' : '', detail = {missing: error.path ? [error.path] : [], cause};
+    if (error.wrong && !offline) return {code: 'network', detail, error: 'Linux did not start. The network sent something ' +
+      'else in place of one of its files' + file + '. If this network has a sign-in page, sign in. Then start Linux again.'};
     return offline ? {code: 'offline-missing', detail, error: 'Linux did not start. It needs a file that is not on this ' +
       'device' + file + ', and there is no network. Connect to the internet, then start Linux again.'} :
     {code: 'network', detail, error: 'Linux did not start. The network did not deliver one of its files' + file +
@@ -296,7 +300,8 @@ export function commands(env) {
   const {base, version} = env;
   const name = cacheName(base);
   const open = () => env.caches.open(name);
-  let running = null, starting = null, busy = 0, still;
+  let removals = 0;
+  let running = null, starting = null, giveUp = null, busy = 0, still;
   // Tell the worker when nothing starts or runs, so that the notices of a
   // first visit do not compete with the first build. ms: a page often builds
   // just after a start, and runs just after a build.
@@ -368,8 +373,12 @@ export function commands(env) {
   }
   // This version's manifest from the network, or null.
   async function liveManifest() {
-    const read = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher, tries: 2}).catch(() => null);
+    const read = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher, tries: 2, check: isManifest}).catch(() => null);
     return read ? readManifest(read.buffer, version) : null;
+  }
+  // Whether these bytes are this version's manifest, and not a page that came in its place.
+  function isManifest(bytes) {
+    try { return Boolean(readManifest(bytes, version)); } catch { return false; }
   }
   // status.json was too slow for the start. Go on asking, and stop Linux if
   // the answer is that this version was withdrawn for a rights reason.
@@ -392,6 +401,47 @@ export function commands(env) {
         throw error;
       }
     });
+  }
+  // What start does. When signal says so, nothing may be left behind.
+  async function begin(progress, signal) {
+    if (running) return {version, restored: true, already: true};
+    const {saved, kept, manifest: own, cache} = await state();
+    let judged = null, checked = null, late = false;
+    if (cache && (await cache.keys()).length) {
+      const read = await readStatus(base, version, env.fetcher, STATUS_MS);
+      judged = judge(read.entry);
+      if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
+      late = read.late === true;
+      const started = Date.now();
+      // A cache without its manifest is checked against the site's.
+      const manifest = own ?? await liveManifest();
+      if (!manifest) throw new Refused('damaged', 'The kept files of this version have no offline manifest, so ' +
+        'they cannot be checked. Connect to the internet, or remove them.', {damaged: [MANIFEST]});
+      const bad = await damagedFiles(base, manifest, cache);
+      if (bad.length) throw new Refused('damaged',
+        'The saved copy is damaged: ' + bad.join(', ') + '. Save again to repair it.', {damaged: bad});
+      checked = {files: START_FILES.length, ms: Date.now() - started};
+    }
+    let machine, early = null;
+    if (signal.aborted) throw Error('Stopped');
+    try {
+      machine = await env.launch({onCrash: (error) => running ? crash(error) : void (early = error),
+        onNetwork: (event) => env.emit?.({event: 'network', ...event}), progress, signal});
+      if (signal.aborted) machine.close();
+      if (early) { machine.close(); throw early; }
+    } catch (error) {
+      if (signal.aborted) throw error;
+      const report = crashed(error, env.offline?.());
+      env.emit?.({event: 'crash', ...report});
+      throw new Refused(report.code, report.error, report.detail);
+    }
+    if (signal.aborted) throw Error('Stopped');
+    let reject;
+    const ended = new Promise((_, no) => { reject = no; });
+    ended.catch(() => {});
+    running = {machine, ended, reject};
+    if (late) lateStatus(running);
+    return {version, restored: true, saved, kept, status: judged, checked, times: machine.times};
   }
   return {
     async hello() {
@@ -443,10 +493,12 @@ export function commands(env) {
       const {buffer: manifestBytes} = await fetchFile(new URL(MANIFEST, base).href, {fetcher: env.fetcher});
       const manifest = readManifest(manifestBytes, version);
       const sets = asked ? merge(before.chosen, names, manifest) : before.chosen;
-      const cache = await open();
+      const cache = await open(), seen = removals;
       await cache.put(consentKey(base), new Response(JSON.stringify({sets}), {headers: {'content-type': 'application/json'}}));
       const result = await save({base, manifestBytes, manifest: {...manifest, files: chosen(manifest, sets)}, cache,
-        fetcher: env.fetcher, progress});
+        fetcher: env.fetcher, progress, gone: () => removals !== seen});
+      // Another page can have removed the copy too.
+      if (result.complete && (await state()).saved !== 'complete') Object.assign(result, {complete: false, code: 'removed'});
       return {...result, persisted, resumed: !asked, sets};
     },
     // Check every file of the saved sets, or, with no save, every kept file.
@@ -462,6 +514,7 @@ export function commands(env) {
     async remove({version: v} = {}) {
       if (!env.activated()) throw new Refused('needs-user-action', 'Removing saved files needs the learner to ask for it.');
       const target = v === undefined || v === version ? name : other(v).cache;
+      if (target === name) removals++;
       return {removed: await env.caches.delete(target)};
     },
     // Turn keeping as you go on or off for every version of this runtime,
@@ -479,42 +532,15 @@ export function commands(env) {
     // withdrawn this version for a rights reason, and only if the start
     // files it holds match the manifest. Any file in the cache counts,
     // with or without a manifest beside it.
-    start: (args, progress) => starting ??= under(async () => {
-      if (running) return {version, restored: true, already: true};
-      const {saved, kept, manifest: own, cache} = await state();
-      let judged = null, checked = null, late = false;
-      if (cache && (await cache.keys()).length) {
-        const read = await readStatus(base, version, env.fetcher, STATUS_MS);
-        judged = judge(read.entry);
-        if (!judged.start) throw new Refused('withdrawn', judged.notice || 'This version was withdrawn.', judged);
-        late = read.late === true;
-        const started = Date.now();
-        // A cache without its manifest is checked against the site's.
-        const manifest = own ?? await liveManifest();
-        if (!manifest) throw new Refused('damaged', 'The kept files of this version have no offline manifest, so ' +
-          'they cannot be checked. Connect to the internet, or remove them.', {damaged: [MANIFEST]});
-        const bad = await damagedFiles(base, manifest, cache);
-        if (bad.length) throw new Refused('damaged',
-          'The saved copy is damaged: ' + bad.join(', ') + '. Save again to repair it.', {damaged: bad});
-        checked = {files: START_FILES.length, ms: Date.now() - started};
-      }
-      let machine, early = null;
-      try {
-        machine = await env.launch({onCrash: (error) => running ? crash(error) : void (early = error),
-          onNetwork: (event) => env.emit?.({event: 'network', ...event}), progress});
-        if (early) { machine.close(); throw early; }
-      } catch (error) {
-        const report = crashed(error, env.offline?.());
-        env.emit?.({event: 'crash', ...report});
-        throw new Refused(report.code, report.error, report.detail);
-      }
-      let reject;
-      const ended = new Promise((_, no) => { reject = no; });
-      ended.catch(() => {});
-      running = {machine, ended, reject};
-      if (late) lateStatus(running);
-      return {version, restored: true, saved, kept, status: judged, checked, times: machine.times};
-    }).finally(() => { starting = null; }),
+    start(args, progress) {
+      if (starting) return starting;
+      const over = new AbortController();
+      const stopped = new Promise((_, no) => over.signal.addEventListener('abort', () => no(Error('Stopped'))));
+      const mine = under(() => Promise.race([begin(progress, over.signal), stopped]))
+        .finally(() => { if (starting === mine) starting = giveUp = null; });
+      giveUp = () => over.abort();
+      return starting = mine;
+    },
     // The machine's own requests: {source}, {limit} and so on, as INTERFACE.md says.
     ...Object.fromEntries(MACHINE.map((name) => [name, (args) => {
       // runtime-linux has a run that takes a shell script. This runtime has no shell to offer.
@@ -525,7 +551,14 @@ export function commands(env) {
     }])),
     // End the runtime. The program and its state are gone. To end only what runs, use interrupt.
     async stop() {
-      if (!running) return {stopped: false};
+      if (!running && !starting) return {stopped: false};
+      if (!running) {
+        // It is still starting. A new start does not wait for this one.
+        const end = giveUp;
+        starting = giveUp = null;
+        end();
+        return {stopped: true};
+      }
       const {machine, reject} = running;
       running = null;
       machine.close();
@@ -579,14 +612,16 @@ export async function workerReady(container, {sleep = wait, ms = 10000, tries = 
 // Start the machine in a worker of its own. First fetch its modules with time limits and
 // retries: a browser gives an import neither. The worker then takes the bytes from the
 // service worker's cache or the browser's. loadMs is for that step alone.
-export async function launch(base, {onCrash, onNetwork, progress}, {fetcher = fetch, loadMs = 30000,
+export async function launch(base, {onCrash, onNetwork, progress, signal}, {fetcher = fetch, loadMs = 30000,
   create = (url) => new Worker(url, {type: 'module'}), ...options} = {}) {
   const late = network(onNetwork);
   try {
-    await Promise.all(START_MODULES.map((name) => download(new URL(name, base).href, {fetcher, onState: late(name), ...options})));
+    await Promise.all(START_MODULES.map((name) => download(new URL(name, base).href,
+      {fetcher, onState: late(name), check: isScript, stop: signal, ...options})));
   } catch (error) {
-    throw Object.assign(Error(String(error?.message || error)), {code: 'network', path: String(error?.url).slice(base.length)});
+    throw Object.assign(Error(String(error?.message || error)), {code: 'network', path: String(error?.url).slice(base.length), wrong: error?.wrong});
   }
+  if (signal?.aborted) throw Error('Stopped');
   const worker = create(new URL('worker.mjs', base).href), waiting = new Map();
   let id = 0, ready, isReady = false, timer, dead = null;
   const loaded = new Promise((yes, no) => {
@@ -618,7 +653,7 @@ export async function launch(base, {onCrash, onNetwork, progress}, {fetcher = fe
     if (data.part !== undefined) return mine.progress?.(Math.round(data.part * 100), 100);
     waiting.delete(data.id);
     if (data.error === undefined) return mine.yes(data.reply);
-    const error = Object.assign(Error(data.error), {code: data.code, path: data.path});
+    const error = Object.assign(Error(data.error), {code: data.code, path: data.path, wrong: data.wrong});
     mine.no(error);
     if (data.code === 'crash') fail(error);
   };
@@ -629,6 +664,8 @@ export async function launch(base, {onCrash, onNetwork, progress}, {fetcher = fe
     }),
     close() { dead ??= Error('Stopped'); worker.terminate(); },
   };
+  // Stopped while it starts: the page has its answer already.
+  signal?.addEventListener('abort', () => { clearTimeout(timer); machine.close(); }, {once: true});
   try {
     await loaded;
     clearTimeout(timer);
@@ -684,6 +721,7 @@ function page() {
       const result = await handlers.save({}, (done, total) => show(`Saving: ${done} of ${total} files.`), true);
       show(result.complete ? 'Saved for offline use, and every file checked.' :
         result.code === 'quota' ? 'Saving stopped: not enough storage on this device.' :
+        result.code === 'removed' ? 'Saving stopped: the saved files were removed.' :
         `Saving stopped: ${result.errorCount} files failed. Save again to repair the copy.`);
     } catch (error) {
       show(String(error?.message || error));

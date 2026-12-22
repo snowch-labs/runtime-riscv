@@ -17,7 +17,7 @@ export function cleanLine(text) {
   while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;       // do not cut a character in two
   return new TextDecoder().decode(bytes.subarray(0, end));
 }
-const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
+export const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
 
 export class Engine {
   // files: {factory, options, info, wasm(), packed()}. packed() gives the saved machine, compressed or not.
@@ -55,7 +55,7 @@ export class Engine {
   async interrupt({turnMs} = {}) {
     if (this.busy && !this.session) return {interrupted: this.stop().stopped, ended: true};
     if (this.pending) {
-      const answer = await this.feedStep(() => this.vm.interrupt());
+      const answer = await this.feedStep(() => this.vm.interrupt(), true);
       return {interrupted: true, ended: !answer.live, answer};
     }
     if (!this.session) return {interrupted: false, ended: true};
@@ -64,6 +64,8 @@ export class Engine {
   }
   // Whether a request must not wait for the one before it.
   urgent(name) { return name === 'stop' || name === 'interrupt' && this.busy && !this.session; }
+  // Something waits behind the turn that is running: let that turn answer now, not after its turnMs.
+  hurry() { if (this.driving) this.vm.hurry = true; }
 
   // Do one request so that stop() can end it. The program that was running is lost, so
   // the machine is restored and the learner's program is built again. After a stopped
@@ -106,8 +108,10 @@ export class Engine {
     try {
       await this.vm.write('program.s', source.endsWith('\n') ? source : source + '\n');
       const as = await this.vm.run('as -g -march=rv64g -mabi=lp64d -mno-relax -o program.o program.s');
+      if (full(as)) return {ok: false, stage: 'memory', messages: [], out: as.out, ms: now() - begin};
       if (as.status) return {ok: false, stage: 'assemble', messages: messages(as.out), out: as.out, ms: now() - begin};
       const {ld, code} = await this.link('program');
+      if (full(ld)) return {ok: false, stage: 'memory', messages: [], out: ld.out, ms: now() - begin};
       if (ld.status) return {ok: false, stage: 'link', messages: messages(ld.out), out: ld.out, ms: now() - begin};
       this.built = {source, code};
       return {ok: true, messages: messages(as.out), out: as.out + ld.out, ms: now() - begin,
@@ -121,7 +125,9 @@ export class Engine {
   // Make a program from program.o, and list its instructions.
   async link(file, options = '') {
     const ld = await this.vm.run(`ld --no-relax --require-defined=_start ${options} -o ${file} program.o`);
-    return {ld, code: ld.status ? null : instructions((await this.vm.run(`objdump -d -l -M no-aliases ${file}`)).out)};
+    if (ld.status) return {ld};
+    const list = await this.vm.run(`objdump -d -l -M no-aliases ${file}`, {room: 1 << 23});      // 100 bytes for each instruction
+    return list.status ? {ld: list} : {ld, code: instructions(list.out)};
   }
 
   line(pc) { return this.code?.get(Number(pc))?.line ?? 0; }
@@ -134,7 +140,7 @@ export class Engine {
     this.session = this.pending = null;
     try { await this.vm.abandon(); } catch { await this.recover(); }
     const stop = await this.vm.debug('./' + file);
-    if (stop.kind !== 'stop') { await this.restore(); throw Error('The program did not start.'); }
+    if (stop.kind !== 'stop') { await this.restore(); throw Error('The program did not start. It may need more memory than this machine has.'); }
     this.code = code;
     this.steps = 0;
   }
@@ -172,6 +178,10 @@ export class Engine {
   // (run), or it ended (exit, time, output). It stops at every system call, so one wait
   // after another can each be short: the limit counts over all of them.
   async drive(session, turn = Infinity) {
+    this.driving = true;
+    try { return await this.driveOn(session, turn); } finally { this.driving = this.vm.hurry = false; }
+  }
+  async driveOn(session, turn) {
     const {vm} = this, start = now(), before = session.used;
     const spent = () => session.used = before + now() - start;
     const left = () => Math.max(1, Math.min(session.limit - spent(), turn - (now() - start)));
@@ -196,7 +206,7 @@ export class Engine {
       if (vm.out.length >= session.maxOutput) return 'output';
       if (session.asked) continue;
       if (spent() >= session.limit) return 'time';
-      if (now() - start >= turn) return 'run';
+      if (now() - start >= turn || vm.hurry) return 'run';
       await vm.breathe();
     }
   }
@@ -208,8 +218,8 @@ export class Engine {
     if (lost) vm.live = false;
     const result = this.state({exited: session.exited, ms: Math.round(session.used)});
     if (lost) { result.end = {timeout: true}; await this.finish(); return result; }
-    // It crashed: step a second run to find where.
-    if (vm.end.signal && !session.interrupted) Object.assign(result, await this.findCrash(session.typed));
+    // It crashed: step a second run to find where. Running out of memory is not a crash.
+    if (vm.end.signal && !vm.end.memory && !session.interrupted) Object.assign(result, await this.findCrash(session.typed));
     return result;
   }
 
@@ -222,18 +232,20 @@ export class Engine {
       if (now() - begin > 5000) break;
       const pc = vm.pc(), regs = vm.regs();
       const state = await this.stepWith(lines, 1000);
-      if (state === 'running') break;
+      if (state === 'running' || state === 'waiting') break;
       if (state === 'ended') return {crash: {line: this.line(pc), past: !this.code.has(Number(pc)), address: pc}, regs};
     }
     try { await vm.abandon(); } catch { await this.recover(); }
     return {};
   }
-  // One instruction. When it waits for a line, type the next one, or end the input.
-  async stepWith(lines, limit) {
-    let state = await this.vm.step(limit);
-    while (state === 'waiting') {
-      if (lines.length) this.vm.input(lines.shift() + '\n'); else this.vm.endInput();
-      state = await this.vm.follow(limit);
+  // One instruction. When it waits for a line, type the next one, or end the input. A program
+  // that waits even then reads from something else in place of its input. That can last for ever.
+  async stepWith(lines, limit) { return this.feedAll(await this.vm.step(limit), lines, limit); }
+  async feedAll(state, lines, limit) {
+    for (let more = true; state === 'waiting' && more; state = await this.vm.follow(limit)) {
+      more = lines.length > 0;
+      if (more) this.vm.input(lines.shift() + '\n'); else this.vm.endInput();
+      await this.vm.breathe();
     }
     return state;
   }
@@ -264,7 +276,7 @@ export class Engine {
     const answer = {state, status: 0, ms: Math.round(session.used), out: this.news(session)};
     if (state === 'wait' || state === 'run') return answer;
     const {end, regs, exited, crash} = await this.result(session);
-    return {...answer, status: state === 'exit' ? end.status ?? 128 + end.signal : 137, regs, exited, ...(crash && {crash})};
+    return {...answer, status: state === 'exit' ? end.status ?? 128 + end.signal : 137, regs, exited, ...(crash && {crash}), ...(end.memory && {memory: true})};
   }
   // Do something to the program that open() started, then listen to it for a while.
   async turn(turnMs, first) {
@@ -317,7 +329,7 @@ export class Engine {
         if (waited) { try { await this.vm.abandon(); } catch { await this.recover(); } }
         const done = waited ? {status: 137, regs: null, exited: false} : await this.answer(session, state);
         results.push({state, status: done.status, ms: Math.round(session.used), out: text(raw), err: '', turns,
-          regs: done.regs, exited: done.exited, ...(done.crash && {crash: done.crash})});
+          regs: done.regs, exited: done.exited, ...(done.crash && {crash: done.crash}), ...(done.memory && {memory: true})});
         if (state === 'time') break;                    // one loop that never ends is enough
       }
       return rest('skip');
@@ -354,20 +366,20 @@ export class Engine {
     const {pc, before, ran} = this.pending;
     return {...this.state({ran, exited: false, changed: []}), line: ran, pc, regs: before, waiting: true};
   }
-  async feedStep(feed) {
-    return this.work(async () => { feed(); return this.endStep(await this.vm.follow(5000)); },
+  async feedStep(feed, interrupted = false) {
+    return this.work(async () => { this.pending.interrupted = interrupted; feed(); return this.endStep(await this.vm.follow(5000)); },
       () => this.ended({ran: this.ran ?? 0, exited: false, changed: []}));
   }
   async endStep(result) {
     if (result === 'waiting') return this.stepWaits();
-    const {vm} = this, {pc, before, ran, exited} = this.pending;
+    const {vm} = this, {pc, before, ran, exited, interrupted} = this.pending;
     this.pending = null;
     this.steps++;
     if (result !== 'stopped') this.last = before;
     if (result === 'running' || vm.end?.lost && !vm.live) { vm.live = false; const state = this.state({ran, end: {timeout: true}}); await this.finish(); return state; }
     const after = this.state().regs;
     return this.state({ran, exited, changed: REG.map((_, i) => i).filter(i => after[i] !== before[i]),
-      ...(vm.live || exited || !vm.end.signal ? {} : {crash: {line: ran, past: !this.code.has(Number(pc)), address: pc}})});
+      ...(vm.live || exited || !vm.end.signal || vm.end.memory || interrupted ? {} : {crash: {line: ran, past: !this.code.has(Number(pc)), address: pc}})});
   }
 
   // Run the built program several times under changed conditions. Each trial:
@@ -411,12 +423,8 @@ export class Engine {
         if (this.atExit()) { regs = vm.regs(); await vm.resume(1000); break; }
         const quick = vm.stepNow();
         if (!quick) {
-          let state = await vm.follow(limit);
-          while (state === 'waiting') {
-            if (lines.length) vm.input(lines.shift() + '\n'); else vm.endInput();
-            state = await vm.follow(limit);
-          }
-          if (state === 'running') break;
+          const left = Math.max(1, limit - (now() - begin)), state = await this.feedAll(await vm.follow(left), lines, left);
+          if (state === 'running' || state === 'waiting') break;
         }
         steps++;
         if (!vm.live) break;
@@ -438,6 +446,8 @@ export class Engine {
   }
 }
 
+// Whether a tool ran out of memory: Linux ended it, or it got none and said so.
+const full = tool => tool.memory || tool.status > 0 && /^\S+: out of memory allocating /m.test(tool.out);
 const gzipped = bytes => bytes[0] === 0x1f && bytes[1] === 0x8b;
 
 // GNU as and ld name the file and, for as, the line.
