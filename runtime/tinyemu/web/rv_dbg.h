@@ -1,4 +1,6 @@
-/* Debug hooks for TinyEMU's interpreter. MIT, like the files they extend. */
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026, the copyright holder named in LICENSE
+ * Debug hooks for TinyEMU's interpreter. */
 #define DBG_STEP 1   /* return after one instruction */
 #define DBG_USER 2   /* stop on return to user mode in the watched address space */
 #define DBG_BP   4   /* stop at user-mode breakpoints */

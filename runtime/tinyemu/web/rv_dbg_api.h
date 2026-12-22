@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026, the copyright holder named in LICENSE
+ * What the page may read and set in the interpreter: registers, breakpoints, stop reasons. */
 #include <emscripten.h>
 #define G (&riscv_cpu_global_state)
 EMSCRIPTEN_KEEPALIVE uint64_t *rv_regs(void) { return G->reg; }

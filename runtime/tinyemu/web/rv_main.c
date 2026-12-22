@@ -1,4 +1,6 @@
-/* Web front end for TinyEMU: the page drives it, all state is in wasm memory. MIT. */
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026, the copyright holder named in LICENSE
+ * Web front end for TinyEMU: the page drives it, all state is in wasm memory. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
