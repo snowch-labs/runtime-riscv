@@ -155,6 +155,8 @@ test('a job of a workflow runs only when it may', () => {
     }
     assert.deepEqual(found, wanted, file);
   }
+  for (const file of ['checks.yml', 'release.yml'])
+    assert.match(fs.readFileSync(at('.github/workflows/' + file), 'utf8'), /- name: Install the compilers.*\n        timeout-minutes: 10\n/, file);
   const release = fs.readFileSync(at('.github/workflows/release.yml'), 'utf8'), pages = fs.readFileSync(at('.github/workflows/pages.yml'), 'utf8');
   // Checked, then attested, then public.
   const order = ['pipeline.py stage', 'actions/attest-build-provenance@', 'pipeline.py publish'].map(step => release.indexOf(step));
