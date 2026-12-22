@@ -2,44 +2,53 @@
 // Runs the machine away from the page, so the page stays quick. One request at a
 // time, except "stop" and some interrupts, which do not wait for the others.
 import {Engine} from './engine.mjs';
+import {download, network} from './download.mjs';
 
 // The requests a page may make. INTERFACE.md describes them.
 export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'interrupt', 'stop', 'restore', 'exec'];
 const base = new URL('.', import.meta.url);
 let engine, starting;
 
-async function get(name, progress) {
-  const reply = await fetch(new URL(name, base));
-  if (!reply.ok) throw Error(`${name} did not load (${reply.status}).`);
-  if (!progress || !reply.body) return new Uint8Array(await reply.arrayBuffer());
-  const reader = reply.body.getReader(), parts = [];
-  let size = 0;
-  for (;;) {
-    const {done, value} = await reader.read();
-    if (done) break;
-    parts.push(value); size += value.length; progress(size);
-  }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const part of parts) { all.set(part, at); at += part.length; }
-  return all;
+// Import one module. A browser gives an import no time limit, and its error names no cause.
+async function load(file, limit = 30000) {
+  const url = new URL(file, base).href;
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(no, limit, TypeError('no data')); });
+  try { return await Promise.race([import(url), late]); }
+  catch (error) { throw error instanceof TypeError ? Object.assign(Error(`${url} ${error.message}`), {network: true, url}) : error; }
+  finally { clearTimeout(timer); }
 }
 
-export async function handle(name, data, progress = () => {}) {
+// tell: {part(from 0 to 1), network({state, path})}
+export async function handle(name, data, tell = {}) {
   if (!REQUESTS.includes(name)) throw Error(`There is no request "${name}".`);
   if (name === 'start') {
     starting ??= (async () => {
+      const late = network(event => tell.network?.(event));
+      const get = async (file, onProgress) => new Uint8Array(
+        (await download(new URL(file, base).href, {onProgress, onState: late(file)})).buffer);
       const [{default: factory}, info] = await Promise.all([
-        import(new URL('rvemu.mjs', base)), get('machine.json').then(bytes => JSON.parse(new TextDecoder().decode(bytes)))]);
-      engine = new Engine({factory, options: {locateFile: file => new URL(file, base).href}, info,
-        wasm: () => get('rvemu.wasm'), packed: () => get('machine.gz', size => progress(size / info.download))});
-      return engine.start();
+        load('rvemu.mjs'), get('machine.json').then(bytes => JSON.parse(new TextDecoder().decode(bytes)))]);
+      const made = new Engine({factory, options: {locateFile: file => new URL(file, base).href}, info,
+        wasm: () => get('rvemu.wasm'), packed: () => get('machine.gz', size => tell.part?.(size / info.download))});
+      const times = await made.start();
+      engine = made;
+      return times;
     })();
     try { return await starting; } catch (error) { starting = undefined; throw error; }
   }
   if (name === 'stop') return engine?.stop() ?? {stopped: false};
-  await handle('start', null, progress);
+  await handle('start', null, tell);
   return engine[name](data ?? {});
+}
+
+// What a page learns of a failure: the text, and for some a code. "network": a file did
+// not come. "crash": the machine itself broke, so only a new worker helps.
+export function failure(error) {
+  const text = String(error?.message ?? error);
+  if (error?.network) return {error: text, code: 'network', path: error.url.slice(base.href.length)};
+  if (error instanceof WebAssembly.RuntimeError) return {error: text, code: 'crash'};
+  return {error: text};
 }
 
 if (typeof WorkerGlobalScope !== 'undefined') {
@@ -47,8 +56,9 @@ if (typeof WorkerGlobalScope !== 'undefined') {
   onmessage = ({data: {id, name, data}}) => {
     if (name === 'stop' || engine?.urgent(name)) { handle(name, data).then(reply => postMessage({id, reply})); return; }
     chain = chain.then(async () => {
-      try { postMessage({id, reply: await handle(name, data, part => postMessage({id, part}))}); }
-      catch (error) { postMessage({id, error: String(error?.message ?? error)}); }
+      try { postMessage({id, reply: await handle(name, data, {part: part => postMessage({id, part}), network: event => postMessage({event: 'network', ...event})})}); }
+      catch (error) { postMessage({id, ...failure(error)}); }
     });
   };
+  postMessage({event: 'ready'});
 }
