@@ -1,0 +1,23 @@
+Set the invalid flag for infinity times zero plus a quiet NaN
+
+The RISC-V fused multiply-add instructions raise the invalid exception when
+they multiply infinity by zero, even when the number to add is a quiet NaN.
+
+Found by the comparison with QEMU in tests/qemu.
+
+Licence: MIT, like the files it changes.
+---
+--- a/softfp_template.h
++++ b/softfp_template.h
+@@ -418,7 +418,10 @@
+     c_mant = c & MANT_MASK;
+     if (a_exp == EXP_MASK || b_exp == EXP_MASK || c_exp == EXP_MASK) {
+         if (isnan_sf(a) || isnan_sf(b) || isnan_sf(c)) {
+-            if (issignan_sf(a) || issignan_sf(b) || issignan_sf(c)) {
++            /* infinity times zero is invalid, whatever is added */
++            if (issignan_sf(a) || issignan_sf(b) || issignan_sf(c) ||
++                (a_exp == EXP_MASK && a_mant == 0 && b_exp == 0 && b_mant == 0) ||
++                (b_exp == EXP_MASK && b_mant == 0 && a_exp == 0 && a_mant == 0)) {
+                 *pfflags |= FFLAG_INVALID_OP;
+             }
+             return F_QNAN;

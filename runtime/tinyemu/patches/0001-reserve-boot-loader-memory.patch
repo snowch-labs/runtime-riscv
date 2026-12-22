@@ -1,0 +1,30 @@
+Reserve the boot loader's memory in the device tree
+
+The boot loader stays in the first 2 MB of memory. Linux since about 6.0 uses
+that memory unless the device tree reserves it.
+
+Licence: MIT, like the files it changes.
+---
+diff --git a/riscv_machine.c b/riscv_machine.c
+index a7149fd..e5845e9 100644
+--- a/riscv_machine.c
++++ b/riscv_machine.c
+@@ -560,9 +562,15 @@ int fdt_output(FDTState *s, uint8_t *dst)
+     }
+     h->off_mem_rsvmap = cpu_to_be32(pos);
+     re = (struct fdt_reserve_entry *)(dst + pos);
+-    re->address = 0; /* no reserved entry */
+-    re->size = 0;
+-    pos += sizeof(struct fdt_reserve_entry);
++    /* The boot loader stays resident in the first 2 MB. Kernels since about 6.0
++       use that memory unless told not to, so reserve it. */
++    ((uint32_t *)&re[0].address)[0] = 0;
++    ((uint32_t *)&re[0].address)[1] = cpu_to_be32(RAM_BASE_ADDR);
++    ((uint32_t *)&re[0].size)[0] = 0;
++    ((uint32_t *)&re[0].size)[1] = cpu_to_be32(2 << 20);
++    re[1].address = 0;
++    re[1].size = 0;
++    pos += 2 * sizeof(struct fdt_reserve_entry);
+ 
+     h->off_dt_strings = cpu_to_be32(pos);
+     memcpy(dst + pos, s->string_table, dt_strings_size);

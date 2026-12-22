@@ -1,0 +1,237 @@
+{
+  "comment": "The files a release must carry. None of the source or built files is in git. Written by runtime/tools/assets.mjs.",
+  "runtime": [
+    {
+      "file": "worker.mjs",
+      "size": 2360,
+      "sha256": "1b4da49fe91e31fb64270bfe501b15e69777f4d44f0dbe7da60d049418f6a8c1",
+      "from": "git"
+    },
+    {
+      "file": "engine.mjs",
+      "size": 12238,
+      "sha256": "bfcdaf45d08857478e87051cd5c439aa7efef344a0a40e5368be55bae31d0e73",
+      "from": "git"
+    },
+    {
+      "file": "vm.mjs",
+      "size": 10367,
+      "sha256": "34f169cbb8b03ba361e8807cd4c29a85408f01bb25e90f08fdc50bd2214aaf8e",
+      "from": "git"
+    },
+    {
+      "file": "rvemu.mjs",
+      "size": 17083,
+      "sha256": "1b42fde0563fb05a75c3b57261545a6d8b32a6496e54f462e75b741cf050d13e",
+      "from": "build"
+    },
+    {
+      "file": "rvemu.wasm",
+      "size": 104905,
+      "sha256": "cd07827c2db27992c29622d5ded7d6eec8bd1486cb518f985cbe91349d7475cc",
+      "from": "build"
+    },
+    {
+      "file": "machine.json",
+      "size": 291,
+      "sha256": "b92357434daff1144354e7fbe6b40fb8371ccbfe78525ee3c7a0721aeb9dbd0c",
+      "from": "build"
+    },
+    {
+      "file": "machine.gz",
+      "size": 3220929,
+      "sha256": "eccdd0df3797f9792d4ff0fd35b1429caf0b791df356d4dcee36937ef27eac1d",
+      "from": "build"
+    }
+  ],
+  "licences": [
+    {
+      "file": "MIT.txt",
+      "size": 1073,
+      "sha256": "89b9a52a43577e6aa215eeea3abf69008130d744bee3040ef6bf7e401072969b"
+    },
+    {
+      "file": "Apache-2.0-LLVM-exception.txt",
+      "size": 12243,
+      "sha256": "d584d3650106f7b1406b84547e197b7629e3cff04b95ef27e0eb19a553e158c2"
+    },
+    {
+      "file": "GCC-exception-3.1.txt",
+      "size": 3324,
+      "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+    },
+    {
+      "file": "GPL-2.0.txt",
+      "size": 18600,
+      "sha256": "8780e78a1a737e127f25a65f6d95269bffd36158dc261114de7859b490bfc5aa"
+    },
+    {
+      "file": "GPL-3.0.txt",
+      "size": 35147,
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+    },
+    {
+      "file": "LGPL-2.1.txt",
+      "size": 26440,
+      "sha256": "32434afcc8666ba060e111d715bfdb6c2d5dd8a35fa4d3ab8ad67d8f850d2f2b"
+    },
+    {
+      "file": "Linux-syscall-note.txt",
+      "size": 1258,
+      "sha256": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f"
+    },
+    {
+      "file": "busybox-LICENSE.txt",
+      "size": 18348,
+      "sha256": "bbfc9843646d483c334664f651c208b9839626891d8f17604db2146962f43548"
+    },
+    {
+      "file": "busybox-ash-BSD.txt",
+      "size": 1701,
+      "sha256": "22bbd8dcb720a03ad8e4b337fe4ad1984aeb24e7d0cd0a0d4f1715720456c6cd"
+    },
+    {
+      "file": "emscripten-copyright.txt",
+      "size": 127604,
+      "sha256": "4d21cb9df225b8b9d636db8578df632030cd3a37713b82d9d9c37d5c1f7a0fd8"
+    },
+    {
+      "file": "emscripten-musl-COPYRIGHT.txt",
+      "size": 6204,
+      "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+    },
+    {
+      "file": "libiberty-BSD.txt",
+      "size": 1614,
+      "sha256": "32047455cc091ce9f477681f8ce58a0566dac4f7624bd1fff25b8b9534bb1ed5"
+    },
+    {
+      "file": "linux-COPYING.txt",
+      "size": 496,
+      "sha256": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0"
+    },
+    {
+      "file": "musl-COPYRIGHT.txt",
+      "size": 6204,
+      "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+    },
+    {
+      "file": "tinyemu-MIT.txt",
+      "size": 1064,
+      "sha256": "a75690160a50d8085bcd25acf34faa5b1c484e15ffd0bd662e5f4d7a289da080"
+    },
+    {
+      "file": "zlib.txt",
+      "size": 1002,
+      "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243"
+    }
+  ],
+  "source": [
+    {
+      "file": "tinyemu-2019-12-21.tar.gz",
+      "size": 250826,
+      "sha256": "be8351f2121819b3172fcedce5cb1826fa12c87da1b7ed98f269d3e802a05555",
+      "required": true
+    },
+    {
+      "file": "linux-6.18.70.tar.xz",
+      "size": 155618100,
+      "sha256": "92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c",
+      "required": true
+    },
+    {
+      "file": "busybox-1.36.1.tar.bz2",
+      "size": 2525473,
+      "sha256": "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314",
+      "required": true
+    },
+    {
+      "file": "binutils-2.42.tar.xz",
+      "size": 27567160,
+      "sha256": "f6e4d41fd5fc778b06b7891457b3620da5ecea1006c6a4a41ae998109f85a800",
+      "required": true
+    },
+    {
+      "file": "musl-1.2.4.tar.gz",
+      "size": 1063758,
+      "sha256": "7a35eae33d5372a7c0da1188de798726f68825513b7ae3ebe97aaaa52114f039",
+      "required": true
+    },
+    {
+      "file": "gcc-13.3.0.tar.xz",
+      "size": 87909952,
+      "sha256": "0845e9621c9543a13f484e94584a49ffc0129970e9914624235fc1d061a0c083",
+      "required": true
+    },
+    {
+      "file": "gcc-13_13.3.0-6ubuntu2~24.04.2.debian.tar.xz",
+      "size": 646848,
+      "sha256": "462b17f6abc53ae532da3c363272a7f769a074104e20d65e6359f69e9dba3ca5",
+      "required": true
+    },
+    {
+      "file": "gcc-13_13.3.0-6ubuntu2~24.04.2.dsc",
+      "size": 39535,
+      "sha256": "ecb2742f6afe4629ea8302c7d7def886c43104bd452005b612cd141cba9096c4",
+      "required": true
+    },
+    {
+      "file": "gcc-13-cross_14ubuntu4.5.tar.xz",
+      "size": 44328,
+      "sha256": "9b70508592e30ef4bbba9f44e18f0f07c5868bf379300b57c8162534a7fb906a",
+      "required": true
+    },
+    {
+      "file": "gcc-13-cross_14ubuntu4.5.dsc",
+      "size": 42331,
+      "sha256": "b562ce09d9bc7e1385279d42fe854ce4efdc0bb0cdbaec18f73107e0cc526909",
+      "required": true
+    },
+    {
+      "file": "emscripten_3.1.6~dfsg.orig.tar.xz",
+      "size": 18290380,
+      "sha256": "0a91953cc63b118b9553649de48a2d0731e668690b1f5f0189468fe892fa2c1a",
+      "required": true
+    },
+    {
+      "file": "emscripten_3.1.6~dfsg.orig-Xtypes.tar.xz",
+      "size": 4864,
+      "sha256": "62d43b70d7a53fbab60b00bc6f82726bf4f867002bdff2022421d67070881f6f",
+      "required": true
+    },
+    {
+      "file": "emscripten_3.1.6~dfsg-7.debian.tar.xz",
+      "size": 86372,
+      "sha256": "765d78a2be372df814bb3a28df7f83751af4574006a5d646a1eace69c729de81",
+      "required": true
+    },
+    {
+      "file": "emscripten_3.1.6~dfsg-7.dsc",
+      "size": 2644,
+      "sha256": "9456fd1db2ad2e8b57bc2752bd03e1d14e70b1682502bb77eca1e974653ff533",
+      "required": true
+    }
+  ],
+  "made": [
+    {
+      "file": "riscv-runtime-source.tar.gz",
+      "required": true
+    },
+    {
+      "file": "gcc-objects.txt",
+      "required": true
+    },
+    {
+      "file": "SOURCES.json",
+      "required": true
+    },
+    {
+      "file": "SOURCES.md",
+      "required": true
+    },
+    {
+      "file": "SHA256SUMS",
+      "required": true
+    }
+  ]
+}

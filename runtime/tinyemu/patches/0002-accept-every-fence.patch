@@ -1,0 +1,27 @@
+Accept every fence
+
+The manual says that reserved fields of FENCE and FENCE.I must be ignored.
+TinyEMU stopped the program instead, for fence.tso too. Every FENCE is now a
+full fence. This interpreter keeps no old copies of instructions, so FENCE.I
+has nothing to do.
+
+Licence: MIT, like the files it changes.
+---
+--- a/riscv_cpu_template.h
++++ b/riscv_cpu_template.h
+@@ -1351,13 +1351,8 @@
+         case 0x0f: /* misc-mem */
+             funct3 = (insn >> 12) & 7;
+             switch(funct3) {
+-            case 0: /* fence */
+-                if (insn & 0xf00fff80)
+-                    goto illegal_insn;
+-                break;
+-            case 1: /* fence.i */
+-                if (insn != 0x0000100f)
+-                    goto illegal_insn;
++            case 0: /* fence: any mode and any reserved field is a full fence */
++            case 1: /* fence.i: reserved fields are ignored */
+                 break;
+ #if XLEN >= 128
+             case 2: /* lq */

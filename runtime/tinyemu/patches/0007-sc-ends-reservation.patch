@@ -1,0 +1,21 @@
+End the reservation after every store-conditional
+
+The manual says that any SC gives up the reservation, whether it succeeds or
+not. TinyEMU kept it, so a second SC to the same address succeeded without a new
+LR. Linux relies on the rule too: when it returns from an interrupt it runs an SC
+to end the reservation of the program it had stopped. No SC can match address -1.
+
+Checked by the group "atomics" in tests/qemu.
+
+Licence: MIT, like the files it changes.
+---
+--- a/riscv_cpu_template.h
++++ b/riscv_cpu_template.h
+@@ -1405,6 +1405,7 @@
+                     } else {                                            \
+                         val = 1;                                        \
+                     }                                                   \
++                    s->load_res = -1; /* any sc ends the reservation */ \
+                     break;                                              \
+                 case 1: /* amiswap.w */                                 \
+                 case 0: /* amoadd.w */                                  \
