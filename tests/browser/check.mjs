@@ -246,10 +246,12 @@ const steps = {
         if (worker) delete Navigator.prototype.serviceWorker;
       }, [storage, worker]);
       await visit();
-      assert.equal((await ask('hello')).saved, 'none');
+      const hello = await ask('hello');
+      assert.deepEqual([hello.saved, hello.storage], ['none', !storage]);
       await ask('start'); await works();
       assert.deepEqual(await events(), []);
       if (storage) {
+        assert.match(await page.textContent('#state'), /^This browser does not let this page save files/);
         await page.click('#save');
         await page.waitForFunction(() => /does not let this page save/.test(document.getElementById('state').textContent));
       }

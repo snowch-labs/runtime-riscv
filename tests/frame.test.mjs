@@ -116,7 +116,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   const {caches, env: e, s} = env();
   const commands = frame.commands(e);
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-riscv', version: VERSION, base: BASE, saved: 'none',
-    kept: {files: 0, bytes: 0}, keep: true, sets: {}, features: ['assembly', 'console', 'interrupt', 'network']});
+    kept: {files: 0, bytes: 0}, storage: true, keep: true, sets: {}, features: ['assembly', 'console', 'interrupt', 'network']});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);
@@ -883,9 +883,9 @@ test('Linux starts when the browser refuses storage, and the page hears why noth
   for (const caches of [{keys: refuse, open: refuse, delete: refuse, match: refuse}, undefined]) {
     const t = env(), commands = frame.commands({...t.env, caches});
     const hello = await commands.hello();
-    assert.deepEqual([hello.saved, hello.keep], ['none', true]);
+    assert.deepEqual([hello.saved, hello.storage, hello.keep], ['none', false, true]);
     const start = await commands.start();
-    assert.deepEqual([start.restored, start.saved, t.launched, t.events], [true, 'none', 1, []]);
+    assert.deepEqual([start.restored, start.saved, start.storage, t.launched, t.events], [true, 'none', false, 1, []]);
     await commands.run();
     assert.deepEqual((await commands.usage()).others, []);
     assert.deepEqual(await commands.verify(), {saved: 'none'});

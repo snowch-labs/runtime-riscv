@@ -494,3 +494,26 @@ test('interrupt answers soon, also when the page asked for a long turn', async (
   await build(wrap('li t0, 8'));
   assert.equal((await machine.run()).regs[5], 8n);
 });
+// Neither can be ended by a signal to each process: there is always a new one.
+for (const [name, body] of [
+  ['every copy starts copies', '1: li a0, 17\nli a1, 0\nli a2, 0\nli a3, 0\nli a4, 0\nli a7, 220\necall\nj 1b\n'],
+  ['a chain of copies, while the program waits for a line', 'li a0, 17\nli a1, 0\nli a2, 0\nli a3, 0\nli a4, 0\nli a7, 220\necall\nbnez a0, 2f\n' +
+    '1: li a0, 17\nli a1, 0\nli a2, 0\nli a3, 0\nli a4, 0\nli a7, 220\necall\nbeqz a0, 1b\nli a0, 0\nli a7, 93\necall\n' +
+    '2: li a0, 0\nla a1, room\nli a2, 8\nli a7, 63\necall\nj 2b\n.bss\nroom: .zero 8\n']]) test(`a program that keeps starting copies of itself always ends: ${name}`, async () => {
+  await build('.globl _start\n_start:\n' + body);
+  const soon = async work => { const began = Date.now(), answer = await work; assert.ok(Date.now() - began < 1000 + TOLERANCE, `${Date.now() - began} ms`); return answer; };
+  assert.deepEqual((await soon(machine.run({limit: 1000}))).end, {timeout: true});
+  for (const end of ['interrupt', 'stop']) {
+    const run = machine.run({limit: 60000});
+    await new Promise(done => setTimeout(done, 300));
+    await soon(machine[end]());
+    assert.deepEqual((await soon(run)).end, {stopped: true});
+  }
+  let answer = await soon(machine.open({seconds: 1, turnMs: 200}));
+  for (let n = 0; n < 40 && answer.state === 'run'; n++) answer = await soon(machine.more({turnMs: 200}));
+  assert.ok(['wait', 'time'].includes(answer.state), answer.state);
+  await soon(machine.close());
+  // Nothing is left of it.
+  await build(wrap('li t0, 3'));
+  assert.deepEqual((await soon(machine.run({limit: 2000}))).end, {status: 0});
+});
