@@ -399,10 +399,11 @@ test('build lists the real instructions, and a step does one of them', async () 
   assert.deepEqual([state.ran, state.line, state.regs[5]], [3, 4, 4097n]);
 });
 test('a trial keeps its limit when single steps are slow', async () => {
-  // Each step starts one more process, and all of them do the same.
-  await build(wrap('1: li a7, 220', 'li a0, 17', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a4, 0', 'ecall', 'j 1b'));
+  // Each turn of the loop waits in one step (wait4) for a child that counts for a while.
+  await build(wrap('1: li a7, 220', 'li a0, 17', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a4, 0', 'ecall', 'beqz a0, 2f',
+    'li a0, -1', 'li a1, 0', 'li a2, 0', 'li a3, 0', 'li a7, 260', 'ecall', 'j 1b', '2: li t0, 20000000', '3: addi t0, t0, -1', 'bnez t0, 3b'));
   const begin = performance.now(), [trial] = await machine.trials({trials: [{}], limit: LIMIT}), took = performance.now() - begin;
-  assert.ok(trial.end.timeout || trial.end.signal, JSON.stringify(trial.end));
+  assert.deepEqual(trial.end, {timeout: true});
   assert.ok(took < LIMIT + 2 * TOLERANCE, `took ${Math.round(took)} ms`);
 });
 test('input is not a place to write to', async () => {
