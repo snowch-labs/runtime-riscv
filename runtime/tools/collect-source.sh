@@ -1,33 +1,39 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Collects the complete corresponding source for the files in out/runtime:
-# the pinned archives, this runtime's own source at the current commit, the
-# licence texts, and a manifest. Run after build.sh, on a clean commit.
+# Collects the complete corresponding source for the files in out/runtime into
+# out/source: the pinned archives, this runtime's own source at the current
+# commit, the list of GCC's objects, and BUILD.md. Each file gets the name it has
+# on the release (tools/release/common.py, asset). It also checks the licence
+# texts in git against the archives. Run after build.sh, on a clean commit.
+#
+#   collect-source.sh own   only this project's own files, for tests. Not a release.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd); ROOT=$(dirname "$HERE")
 B=${BUILD:-$ROOT/build}; D=${DOWNLOADS:-$ROOT/downloads}; OUT=${OUT:-$ROOT/out}
-S=$OUT/source; L=$OUT/licences
-# The published compiler source must be the installed compiler's. No exception here.
-ALLOW_OTHER_TOOLS= "$HERE/tools/check-tools.sh"
+S=$OUT/source; L=$OUT/licences; own=${1:-}
+[ -z "$own" ] || [ "$own" = own ] || { echo "usage: collect-source.sh [own]" >&2; exit 1; }
+# The published compiler source must be the installed compiler's. No exception for a release.
+[ -n "$own" ] || ALLOW_OTHER_TOOLS= "$HERE/tools/check-tools.sh"
 rm -rf "$S" "$L"; mkdir -p "$S" "$L"
 
 if [ -n "$(git -C "$ROOT" status --porcelain -- .)" ]; then echo "commit first" >&2; exit 1; fi
 
 # Archives, each checked against its pin. Hard links save space here.
-node -e '
+[ -n "$own" ] || node -e '
 const {sources} = JSON.parse(require("fs").readFileSync(process.argv[1]));
-for (const s of sources) console.log([s.sha256, s.file, s.url].join("\t"));' "$HERE/sources.json" |
-while IFS=$'\t' read -r sum file url; do
-  "$HERE/tools/fetch.sh" "$D/$file" "$sum" "$url"
-  ln "$D/$file" "$S/$file" 2>/dev/null || cp "$D/$file" "$S/$file"
+for (const s of sources) console.log([s.sha256, s.file, s.url, s.lasting].join("\t"));' "$HERE/sources.json" |
+while IFS=$'\t' read -r sum file url lasting; do
+  "$HERE/tools/fetch.sh" "$D/$file" "$sum" "$url" ${lasting:+"$lasting"}
+  ln "$D/$file" "$S/${file//\~/.}" 2>/dev/null || cp "$D/$file" "$S/${file//\~/.}"
 done
 # Our patches, front end, boot loader, helper, settings and scripts, and the settings as the builds expanded them.
-T=$(mktemp -d); (cd "$ROOT" && git archive --prefix=riscv-runtime/ HEAD .) | tar xf - -C "$T"
-mkdir -p "$T/riscv-runtime/runtime/expanded"
-cp "$B/bin/kernel.config.full" "$B/bin/busybox.config.full" "$T/riscv-runtime/runtime/expanded/"
-tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1704067200 -C "$T" -cf - riscv-runtime | gzip -n9 >"$S/riscv-runtime-source.tar.gz"
+T=$(mktemp -d); (cd "$ROOT" && git archive --prefix=runtime-riscv/ HEAD .) | tar xf - -C "$T"
+mkdir -p "$T/runtime-riscv/runtime/expanded"
+cp "$B/bin/kernel.config.full" "$B/bin/busybox.config.full" "$T/runtime-riscv/runtime/expanded/"
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1704067200 -C "$T" -cf - runtime-riscv | gzip -n9 >"$S/runtime-riscv-source.tar.gz"
 rm -rf "$T"
 
+if [ -z "$own" ]; then
 # Licence texts and notices, from the archives themselves.
 cp "$ROOT/LICENSE" "$L/MIT.txt"
 cp "$B/src-tinyemu/MIT-LICENSE.txt" "$L/tinyemu-MIT.txt"
@@ -51,6 +57,7 @@ cp /usr/share/emscripten/system/lib/libc/musl/COPYRIGHT "$L/emscripten-musl-COPY
 
 # The same texts are in git, in licences/. They must agree. MIT.txt is LICENSE itself.
 diff -r -x MIT.txt "$L" "$ROOT/licences"
+fi
 
 # Which GCC objects each program really contains.
 for m in init busybox as ld objdump; do
@@ -61,5 +68,4 @@ for m in init busybox as ld objdump; do
 done | sort >"$S/gcc-objects.txt"
 
 node "$HERE/tools/manifest.mjs" "$HERE/sources.json" "$S"
-(cd "$S" && sha256sum -- * | grep -v ' SHA256SUMS$' >"$OUT/SHA256SUMS.tmp" && mv "$OUT/SHA256SUMS.tmp" SHA256SUMS)
 du -sch --apparent-size "$S" | tail -1

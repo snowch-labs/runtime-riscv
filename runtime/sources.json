@@ -1,5 +1,5 @@
 {
-  "comment": "Pinned source archives, from their publishers. The build refuses any file whose SHA-256 differs. \"verified\": signature, checksum (the publisher's list only) or no.",
+  "comment": "Pinned source archives, from their publishers. The build refuses any file whose SHA-256 differs. \"verified\": signature, checksum (the publisher's list only) or no. \"lasting\": where Launchpad keeps the file after Ubuntu's archive drops it. The build tries it second.",
   "sources": [
     {
       "name": "tinyemu",
@@ -140,6 +140,7 @@
       "size": 646848,
       "sha256": "462b17f6abc53ae532da3c363272a7f769a074104e20d65e6359f69e9dba3ca5",
       "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-13/gcc-13_13.3.0-6ubuntu2~24.04.2.debian.tar.xz",
+      "lasting": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-13/13.3.0-6ubuntu2~24.04.2/gcc-13_13.3.0-6ubuntu2~24.04.2.debian.tar.xz",
       "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
       "part": "Start-up code and helper routines (libgcc) linked into each program",
       "licences": [
@@ -159,6 +160,7 @@
       "size": 39535,
       "sha256": "ecb2742f6afe4629ea8302c7d7def886c43104bd452005b612cd141cba9096c4",
       "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-13/gcc-13_13.3.0-6ubuntu2~24.04.2.dsc",
+      "lasting": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-13/13.3.0-6ubuntu2~24.04.2/gcc-13_13.3.0-6ubuntu2~24.04.2.dsc",
       "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
       "part": "Start-up code and helper routines (libgcc) linked into each program",
       "licences": [
@@ -178,6 +180,7 @@
       "size": 44328,
       "sha256": "9b70508592e30ef4bbba9f44e18f0f07c5868bf379300b57c8162534a7fb906a",
       "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-13-cross/gcc-13-cross_14ubuntu4.5.tar.xz",
+      "lasting": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-13-cross/14ubuntu4.5/gcc-13-cross_14ubuntu4.5.tar.xz",
       "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
       "part": "Start-up code and helper routines (libgcc) linked into each program",
       "licences": [
@@ -197,6 +200,7 @@
       "size": 42331,
       "sha256": "b562ce09d9bc7e1385279d42fe854ce4efdc0bb0cdbaec18f73107e0cc526909",
       "url": "http://archive.ubuntu.com/ubuntu/pool/main/g/gcc-13-cross/gcc-13-cross_14ubuntu4.5.dsc",
+      "lasting": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/gcc-13-cross/14ubuntu4.5/gcc-13-cross_14ubuntu4.5.dsc",
       "licence": "GPL-3.0-or-later WITH GCC-exception-3.1; soft-fp: LGPL-2.1-or-later with a linking exception",
       "part": "Start-up code and helper routines (libgcc) linked into each program",
       "licences": [
@@ -216,6 +220,7 @@
       "size": 18290380,
       "sha256": "0a91953cc63b118b9553649de48a2d0731e668690b1f5f0189468fe892fa2c1a",
       "url": "http://archive.ubuntu.com/ubuntu/pool/universe/e/emscripten/emscripten_3.1.6~dfsg.orig.tar.xz",
+      "lasting": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/emscripten/3.1.6~dfsg-7/emscripten_3.1.6~dfsg.orig.tar.xz",
       "licence": "MIT or NCSA; its musl: MIT; its compiler-rt: Apache-2.0 WITH LLVM-exception; its dlmalloc: public domain (CC0-1.0)",
       "part": "Support code in rvemu.wasm and rvemu.mjs",
       "licences": [
@@ -235,6 +240,7 @@
       "size": 4864,
       "sha256": "62d43b70d7a53fbab60b00bc6f82726bf4f867002bdff2022421d67070881f6f",
       "url": "http://archive.ubuntu.com/ubuntu/pool/universe/e/emscripten/emscripten_3.1.6~dfsg.orig-Xtypes.tar.xz",
+      "lasting": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/emscripten/3.1.6~dfsg-7/emscripten_3.1.6~dfsg.orig-Xtypes.tar.xz",
       "licence": "MIT or NCSA; its musl: MIT; its compiler-rt: Apache-2.0 WITH LLVM-exception; its dlmalloc: public domain (CC0-1.0)",
       "part": "Support code in rvemu.wasm and rvemu.mjs",
       "licences": [
@@ -254,6 +260,7 @@
       "size": 86372,
       "sha256": "765d78a2be372df814bb3a28df7f83751af4574006a5d646a1eace69c729de81",
       "url": "http://archive.ubuntu.com/ubuntu/pool/universe/e/emscripten/emscripten_3.1.6~dfsg-7.debian.tar.xz",
+      "lasting": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/emscripten/3.1.6~dfsg-7/emscripten_3.1.6~dfsg-7.debian.tar.xz",
       "licence": "MIT or NCSA; its musl: MIT; its compiler-rt: Apache-2.0 WITH LLVM-exception; its dlmalloc: public domain (CC0-1.0)",
       "part": "Support code in rvemu.wasm and rvemu.mjs",
       "licences": [
@@ -273,6 +280,7 @@
       "size": 2644,
       "sha256": "9456fd1db2ad2e8b57bc2752bd03e1d14e70b1682502bb77eca1e974653ff533",
       "url": "http://archive.ubuntu.com/ubuntu/pool/universe/e/emscripten/emscripten_3.1.6~dfsg-7.dsc",
+      "lasting": "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/emscripten/3.1.6~dfsg-7/emscripten_3.1.6~dfsg-7.dsc",
       "licence": "MIT or NCSA; its musl: MIT; its compiler-rt: Apache-2.0 WITH LLVM-exception; its dlmalloc: public domain (CC0-1.0)",
       "part": "Support code in rvemu.wasm and rvemu.mjs",
       "licences": [
