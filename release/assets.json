@@ -34,13 +34,13 @@
     {
       "file": "machine.json",
       "size": 291,
-      "sha256": "3567cd701624faab1583d4c29e7ec2eeabaf02637a7530dc25535840f61c9666",
+      "sha256": "b92357434daff1144354e7fbe6b40fb8371ccbfe78525ee3c7a0721aeb9dbd0c",
       "from": "build"
     },
     {
       "file": "machine.gz",
-      "size": 3220940,
-      "sha256": "1fa0cdc9c3e2b4d4d9bf8d4b58aa1a33e49590f1978907f3d84804aef33e3154",
+      "size": 3220929,
+      "sha256": "eccdd0df3797f9792d4ff0fd35b1429caf0b791df356d4dcee36937ef27eac1d",
       "from": "build"
     }
   ],

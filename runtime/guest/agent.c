@@ -30,6 +30,7 @@
 
 static char line[4096], input[4096];
 static int next, filled;
+static struct termios raw;
 
 static int get(void)
 {
@@ -88,7 +89,11 @@ static void run(const char *token, char **args, int learner)
         kill(-1, SIGKILL);
         while (waitpid(-1, 0, 0) > 0 || errno == EINTR) ;
     }
+    /* The program shares this terminal and may have changed it. Put it back before
+       the answer, so it is right for the next command. */
+    tcflow(1, TCOON);
     tcdrain(1);
+    tcsetattr(1, TCSANOW, &raw);
     if (WIFSIGNALED(status)) put(b, sprintf(b, "\x01" "E%.32s s%d\n", token, WTERMSIG(status)));
     else put(b, sprintf(b, "\x01" "E%.32s %d\n", token, WEXITSTATUS(status)));
 }
@@ -111,7 +116,6 @@ static void write_file(void)
 
 int main(void)
 {
-    struct termios raw;
     char *args[64];
     mount("proc", "/proc", "proc", 0, 0);
     mount("sysfs", "/sys", "sysfs", 0, 0);

@@ -177,6 +177,22 @@ test('ends what a program leaves behind', async () => {
   const next = await machine.run({limit: 5000});
   assert.deepEqual([next.out, next.end], ['', {status: 0}]);
 });
+test('a program that changes the terminal does not disturb the next one', async () => {
+  // Turn on echo, line mode and "\\r\\n" for the terminal that the helper and the page use.
+  const next = async () => {
+    const done = await machine.run({limit: 2000});
+    assert.deepEqual([done.out, done.end], ['hello\n', {status: 0}]);
+  };
+  const terminal = call => ['li a0, 1', `li a1, 0x${call}`, 'la a2, settings', 'li a7, 29', 'ecall', 'mv s1, a0'];
+  await build(wrap(...terminal('5401'), 'la t0, settings', 'lw t1, 4(t0)', 'ori t1, t1, 5', 'sw t1, 4(t0)', 'lw t1, 12(t0)', 'ori t1, t1, 10', 'sw t1, 12(t0)',
+    ...terminal('5402')) + '.data\n.balign 8\nsettings: .zero 64\n');
+  for (let time = 0; time < 2; time++) {
+    const changed = await machine.run({limit: 2000});
+    assert.deepEqual([changed.end, changed.regs[9]], [{status: 0}, 0n]);        // both calls worked, and a second run does too
+  }
+  await build(wrap(...PRINT) + TEXT);
+  await next(); await next();
+});
 test('refuses files of different versions', async () => {
   const {files} = machine;
   await assert.rejects(new Engine({...files, info: {...files.info, emulator: '0'.repeat(64)}}).start(), /different versions/);
