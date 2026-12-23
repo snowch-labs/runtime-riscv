@@ -31,6 +31,11 @@ NOTES = ('# {{title}}\n\nUse trusted code only. Keep secrets out of the guest.\n
          'Commit {{commit}}. Notices: {{notices}}\n\n{{files}}\n')
 
 
+def setUpModule():
+    # These tests use the version of the fixtures. The real one changes with every release.
+    unittest.enterModuleContext(mock.patch.dict(pipeline.SITE, version=fx.VERSION))
+
+
 def env(**kw):
     e = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=pipeline.REPO, GITHUB_REPOSITORY_ID=pipeline.REPOSITORY_ID,
              GITHUB_REF='refs/heads/main', GITHUB_REF_PROTECTED='true',

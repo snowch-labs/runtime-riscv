@@ -48,15 +48,17 @@ nothing to check, because every release builds every file from the source beside
 
 **Merging a reviewed pull request is the approval.** Nobody dispatches or uploads anything.
 
-1. In a pull request, name the release in `release/manifest.json`:
+1. In a pull request, set the version in `release/site.json`. Run `runtime/build.sh`, and then
+   `node runtime/tools/assets.mjs`, which writes `release/assets.json`. The saved machine holds its
+   own version and address, so each release has a new one, and it needs a licensing look. Write the
+   notes, and name the release in `release/manifest.json`:
 
    ```json
    {"version": "v0.1.0-rc.1", "title": "RISC-V Linux runtime v0.1.0-rc.1", "notes": "notes/v0.1.0-rc.1.md",
     "expect": {"snapshot": {"sha256": "...", "size": 0}}}
    ```
 
-   `expect.snapshot` is the reviewed `machine.gz`, as in `release/assets.json`. The version is
-   the one in `release/site.json`, because the machine holds its own address. `preflight` checks both,
+   `expect.snapshot` is the reviewed `machine.gz`, as in `release/assets.json`. `preflight` compares it, and the version,
    and `qemu` then fails unless its build gave exactly the listed bytes.
 2. After the merge, `release.yml` waits for the checks of `main`. It builds everything on a clean
    machine with the exact tools in `runtime/tools/versions.txt`, and stops on any other byte. It attests
