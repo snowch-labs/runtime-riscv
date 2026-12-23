@@ -110,7 +110,8 @@ when no check ran for 12 hours. When two such issues are open, the check goes on
 closes both. A suspension that is not recorded has an issue of its own, "Record a suspension".
 
 When GitHub refuses a read or a write, the report tries again for about a minute. A check is done only when its report
-has ended. After a report that failed, the next scheduled run checks again.
+has ended. After a report that failed, the next scheduled run checks again. To check again, start a new run. Do not run
+an old report again.
 
 **GitHub stops scheduled workflows in a public repository after 60 days without activity.** The check
 then no longer runs, and nothing here can notice. To start it again, open
