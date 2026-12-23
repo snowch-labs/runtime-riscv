@@ -71,7 +71,7 @@ runtime/tools/collect-source.sh          # gather the source files, check the li
 ## Test
 
 ```sh
-node --test tests/tree.test.mjs tests/engine.test.mjs tests/frame.test.mjs
+node --test tests/tree.test.mjs tests/engine.test.mjs tests/worker.test.mjs tests/frame.test.mjs
 python3 -B -m unittest discover -s tools/release
 node tests/qemu/compare.mjs
 npm ci --prefix tests/browser                                  # once
