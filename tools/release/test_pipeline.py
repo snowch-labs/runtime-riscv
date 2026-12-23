@@ -1057,10 +1057,10 @@ class Watch(unittest.TestCase):
         self.assertEqual(watch.decide({**ok, **slow}, issue('{"v0.1.0-rc.1": "2027-01-05T10:23:01Z"}'), self.AT), ('comment', []))
         self.assertEqual(watch.decide({**ok, **slow}, issue('{"v0.1.0-rc.1": "2027-01-05T10:23:00Z"}'), self.AT),
                          ('comment', ['v0.1.0-rc.1']))
-        # Six hours without a check: nobody knows what was in between.
+        # Twelve hours without a check: nobody knows what was in between.
         long = '{"v0.1.0-rc.1": "2027-01-05T10:00:00Z"}'
-        self.assertEqual(watch.decide({**ok, **slow}, issue(long, '2027-01-06T04:23:00Z'), self.AT), ('comment', ['v0.1.0-rc.1']))
-        self.assertEqual(watch.decide({**ok, **slow}, issue(long, '2027-01-06T04:22:59Z'), self.AT), ('comment', []))
+        self.assertEqual(watch.decide({**ok, **slow}, issue(long, '2027-01-05T22:23:00Z'), self.AT), ('comment', ['v0.1.0-rc.1']))
+        self.assertEqual(watch.decide({**ok, **slow}, issue(long, '2027-01-05T22:22:59Z'), self.AT), ('comment', []))
         self.assertEqual(watch.decide({**ok, **slow}, {'body': '<!-- failing since: ' + long + ' -->'}, self.AT), ('comment', []))
         # An old issue says nothing by itself, nor does the time of another version, nor a line that cannot be read.
         for other in (issue('{"v0.0.9": "2026-12-01T00:00:00Z"}'), issue('{}'), issue('{'), issue('[]'), issue('{"v0.1.0-rc.1": 5}'),
@@ -1116,16 +1116,35 @@ class Watch(unittest.TestCase):
         self.assertEqual(run(later + 27 * hour), [])
         self.assertIsNone(issue, 'closed')
 
+    def test_a_version_that_keeps_failing_comes_down_with_the_gaps_that_github_leaves(self):
+        # Between the scheduled runs of runtime-linux, 21 to 23 December 2026. It has the same schedule.
+        seen = (6.4, 7.6, 7.8, 5.2, 4.4)
+        slow = {'v0.1.0-rc.1': dict(hosted=True, unrecorded=False, definite=[], transient=['503'])}
+
+        def down(gaps):
+            at, issue, hours = self.AT, None, 0
+            for gap in gaps:
+                if watch.decide(slow, issue, at)[1]:
+                    return hours
+                issue = {'body': watch.with_since('Problems.', watch.failing_since(slow, issue, at), at)}
+                at, hours = at + watch.datetime.timedelta(hours=gap), hours + gap
+        for first in range(5):
+            hours = down((seen[first:] + seen[:first]) * 3)
+            self.assertTrue(hours and 24 <= hours < 32, (first, hours))
+        self.assertGreaterEqual(watch.PAUSE, 1.5 * watch.datetime.timedelta(hours=max(seen)))
+        self.assertLess(watch.PAUSE, watch.TRANSIENT_LIMIT)
+        self.assertIsNone(down([13] * 20), 'after such pauses nobody knows')
+
     def test_report_writes(self):
         calls = []
         verdict = {'v0.1.0-rc.1': dict(hosted=True, definite=['wrong bytes'], transient=[])}
         action, suspend = watch.report(verdict, {'GITHUB_RUN_ID': '5'}, read=lambda p: [],
                                        write=lambda *a: calls.append(a))
         self.assertEqual((action, suspend), ('open', ['v0.1.0-rc.1']))
-        self.assertEqual(calls[0][:2], ('issues', 'POST'))
-        self.assertIn('removal-only deploy of v0.1.0-rc.1', calls[0][2]['body'])
-        self.assertEqual(calls[1], ('actions/workflows/pages.yml/dispatches', 'POST',
-                                    {'ref': 'main', 'inputs': {'suspend': 'v0.1.0-rc.1'}}))
+        self.assertEqual(calls[0], ('actions/workflows/pages.yml/dispatches', 'POST',
+                                    {'ref': 'main', 'inputs': {'suspend': 'v0.1.0-rc.1'}}), 'first of all')
+        self.assertEqual(calls[1][:2], ('issues', 'POST'))
+        self.assertIn('Asked Pages for a removal-only deploy of v0.1.0-rc.1', calls[1][2]['body'])
         calls.clear()
         issue = {'number': 3, 'title': watch.TITLE, 'created_at': '2027-01-01T00:00:00Z'}
         verdict['v0.1.0-rc.1']['definite'] = []
@@ -1144,7 +1163,58 @@ class Watch(unittest.TestCase):
         twice = [{'number': n, 'title': watch.RECORD} for n in (4, 5)]
         with self.assertRaisesRegex(ValueError, 'More than one open issue called Record a suspension'):
             watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: twice, write=lambda *a: calls.append(a))
-        self.assertEqual(calls[-1][0], 'actions/workflows/pages.yml/dispatches')
+        self.assertEqual(calls[0][0], 'actions/workflows/pages.yml/dispatches')
+
+    def test_a_refused_write_does_not_stop_a_takedown_nor_the_report_of_it(self):
+        verdict = self.verdict(v0_1_0_rc_1=dict(definite=['wrong bytes']))
+        issue = {'number': 3, 'title': watch.TITLE, 'body': 'Problems.'}
+        for issues in ([], [issue]):
+            for refuse in ('actions/', 'issues'):
+                calls = []
+
+                def write(path, method, fields):
+                    calls.append((path, fields))
+                    if path.startswith(refuse):
+                        raise OSError('refused')
+                with self.assertRaisesRegex(OSError, 'refused'):
+                    watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: issues, write=write)
+                self.assertEqual(calls[0][0], 'actions/workflows/pages.yml/dispatches')
+                if refuse == 'actions/':       # the issue says so
+                    self.assertEqual([c[0] for c in calls[1:]], ['issues/3', 'issues/3/comments'] if issues else ['issues'])
+                    self.assertIn('**Perhaps still served.** The request to take down v0.1.0-rc.1 failed.', calls[-1][1]['body'])
+                    self.assertNotIn('Asked Pages', calls[-1][1]['body'])
+
+
+class Workflows(unittest.TestCase):
+    """What hosting.py and watch.py need from the workflow files."""
+
+    def text(self, name):
+        return (common.ROOT/'.github'/'workflows'/name).read_text()
+
+    def test_a_takedown_names_its_versions_and_has_its_own_queue(self):
+        pages = self.text('pages.yml')
+        # takedowns() reads the versions from the names of the runs.
+        self.assertIn("\nrun-name: ${{ github.event_name == 'workflow_dispatch' && "
+                      "format('Take down {0}', inputs.suspend) || 'Pages' }}\n", pages)
+        self.assertIn('\n      group: pages-site-${{ github.event_name }}\n      cancel-in-progress: false\n', pages)
+        self.assertEqual(hosting.WORKFLOW, watch.PAGES)
+
+    def test_the_last_look_is_right_before_the_deploy(self):
+        pages = self.text('pages.yml')
+        deploy = pages[pages.index('\n  deploy:\n'):pages.index('\n  check:\n')]
+        self.assertRegex(deploy, r'hosting\.py look "\$RUNNER_TEMP/plan\.json"\n        env:\n(?:          .*\n)+'
+                                 r'      - id: deploy\n        uses: actions/deploy-pages@')
+        self.assertIn('\n    needs: [plan, site]\n', deploy)
+        self.assertNotIn('continue-on-error', pages)
+
+    def test_jobs_may_read_the_runs_and_results_they_look_at(self):
+        pages, weekly = self.text('pages.yml'), self.text('weekly.yml')
+        for text, start, end in ((pages, 'plan', 'site'), (pages, 'site', 'deploy'), (pages, 'deploy', 'check'),
+                                 (weekly, 'gate', 'check')):
+            job = text[text.index(f'\n  {start}:\n'):text.index(f'\n  {end}:\n')]
+            self.assertIn('\n      actions: read\n', job, start)
+            self.assertIn('\n      contents: read\n', job, start)
+        self.assertIn('\n          name: ' + watch.RESULT + '\n', weekly)
 
 
 if __name__ == '__main__':
