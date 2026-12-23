@@ -6,6 +6,8 @@ import {VM, REG, Stopped, OUTPUT_LIMIT} from './vm.mjs';
 const EXIT_CALLS = [93n, 94n];      // exit and exit_group
 const MAX_SOURCE = 48 * 1024;
 const MAX_LINE = 1000;              // bytes in one typed line
+const MAX_READ = 4096;              // bytes of memory in one answer
+const MAX_RANGES = 16;              // ranges of memory in one request
 const TURN = 400;                   // how long open, type and more wait before they say "run"
 const now = () => performance.now();
 // A limit in milliseconds. Anything unusable (not a number, endless, negative) counts as not given.
@@ -111,24 +113,24 @@ export class Engine {
       const as = await this.vm.run('as -g -march=rv64g -mabi=lp64d -mno-relax -o program.o program.s');
       if (full(as)) return {ok: false, stage: 'memory', messages: [], out: as.out, ms: now() - begin};
       if (as.status) return {ok: false, stage: 'assemble', messages: messages(as.out), out: as.out, ms: now() - begin};
-      const {ld, code} = await this.link('program');
+      const {ld, ...place} = await this.link('program', source), {code, labels} = place;
       if (full(ld)) return {ok: false, stage: 'memory', messages: [], out: ld.out, ms: now() - begin};
       if (ld.status) return {ok: false, stage: 'link', messages: messages(ld.out), out: ld.out, ms: now() - begin};
-      this.built = {source, code};
+      this.built = {source, ...place};
       return {ok: true, messages: messages(as.out), out: as.out + ld.out, ms: now() - begin,
-        code: Array.from(code, ([address, {line, word, text}]) => ({address, line, word, text}))};
+        code: Array.from(code, ([address, {line, word, text}]) => ({address, line, word, text})), labels};
     } catch (error) {
       await this.restore();
       throw error;
     }
   }
 
-  // Make a program from program.o, and list its instructions.
-  async link(file, options = '') {
+  // Make a program from program.o, and list its instructions, its labels and its parts.
+  async link(file, source, options = '') {
     const ld = await this.vm.run(`ld --no-relax --require-defined=_start ${options} -o ${file} program.o`);
     if (ld.status) return {ld};
-    const list = await this.vm.run(`objdump -d -l -M no-aliases ${file}`, {room: 1 << 23});      // 100 bytes for each instruction
-    return list.status ? {ld: list} : {ld, code: instructions(list.out)};
+    const list = await this.vm.run(`objdump -h -t -d -l -M no-aliases ${file}`, {room: 1 << 23});      // 100 bytes for each instruction
+    return list.status ? {ld: list} : {ld, code: instructions(list.out), ...layout(list.out, source)};
   }
 
   line(pc) { return this.code?.get(Number(pc))?.line ?? 0; }
@@ -137,12 +139,13 @@ export class Engine {
   }
 
   // Get the program to its first instruction. A program that was still there ends.
-  async load({file = 'program', code = this.built.code} = {}) {
+  async load({file = 'program', ...place} = {}) {
     this.session = this.pending = null; this.loaded = false; this.steps = 0;
     try { await this.vm.abandon(); } catch { await this.recover(); }
     const stop = await this.vm.debug('./' + file);
     if (stop.kind !== 'stop') { await this.restore(); throw Error('The program did not start. It may need more memory than this machine has.'); }
-    this.code = code;
+    this.place = place.code ? place : this.built;
+    this.code = this.place.code;
     this.loaded = true;
   }
 
@@ -157,25 +160,55 @@ export class Engine {
   }
 
   // Run to the end. Registers are read when the program asks to exit.
-  async run({limit} = {}) {
+  // memory: what to read then, a list of {label, length}.
+  async run({limit, memory} = {}) {
     this.needsProgram();
+    const wanted = asked(memory);
     this.last = null;
-    return this.work(() => this.doRun(usable(limit, 5000)), () => this.ended({exited: false}));
+    return this.work(() => this.doRun(usable(limit, 5000), wanted), () => this.ended({exited: false, ...nothing(wanted)}));
   }
   // What the page gets when "stop" ended a program.
   ended(extra) { this.vm.live = false; return this.state({...extra, end: {stopped: true}}); }
 
-  async doRun(limit) {
+  async doRun(limit, wanted) {
     await this.load();
-    const session = this.begin({limit, end: true});
+    const session = this.begin({limit, end: true, wanted});
     await this.drive(session);
     return this.result(session);
   }
 
+  // Up to `length` bytes of the paused program's memory: fewer when there is no more, and null
+  // without a paused program. The program does not notice it.
+  read({address, length} = {}) {
+    const at = typeof address === 'bigint' ? Number(address) : address;
+    if (!Number.isSafeInteger(at) && typeof address !== 'bigint' || at < 0) throw Error('address must be a whole number, 0 or more.');
+    if (!(Number.isInteger(length) && length > 0 && length <= MAX_READ)) throw Error(`length must be from 1 to ${MAX_READ}.`);
+    return {address, bytes: this.built && this.vm.paused && !this.session ? this.peek(at, length) : null};
+  }
+  peek(at, length) {
+    const {vm} = this, end = at + length, bytes = new Uint8Array(length);
+    let n = 0;
+    while (at + n < end) {
+      let more = vm.read(at + n, end - at - n);
+      // A page of the program's file that it did not use yet. Linux puts it there now.
+      if (!more.length && this.place.parts.some(part => at + n >= part.address && at + n < part.address + part.size)) more = vm.read(at + n, 1, {map: true});
+      if (!more.length) break;
+      bytes.set(more, n); n += more.length;
+    }
+    return bytes.slice(0, n);
+  }
+  // The ranges that a page asked for, by label: the learner may have changed or removed it.
+  kept(wanted) {
+    return wanted?.map(({label, length}) => {
+      const at = this.place.labels.find(({name}) => name === label)?.address;
+      return at === undefined ? null : {address: at, bytes: this.peek(at, length)};
+    });
+  }
+
   // A run of the loaded program. lines: what to type, one for each time it waits. end: then
   // end its input. used: how long it has run, in milliseconds, waiting for a line left out.
-  begin({limit, lines = [], end = false, maxOutput = Infinity}) {
-    return {limit, lines: [...lines], end, maxOutput, used: 0, typed: [], turns: [], said: 0, letters: new TextDecoder(),
+  begin({limit, lines = [], end = false, maxOutput = Infinity, wanted}) {
+    return {limit, wanted, memory: null, lines: [...lines], end, maxOutput, used: 0, typed: [], turns: [], said: 0, letters: new TextDecoder(),
       calling: false, begun: false, asked: false, interrupted: false, exited: false, regs: null};
   }
 
@@ -206,7 +239,7 @@ export class Engine {
       if (state === 'stopped') {
         // Registers are read when the program asks to exit.
         session.calling = !session.calling;
-        if (session.calling && EXIT_CALLS.includes(vm.reg(17))) { session.regs = vm.regs(); session.exited = true; continue; }
+        if (session.calling && EXIT_CALLS.includes(vm.reg(17))) { session.regs = vm.regs(); session.memory = this.kept(session.wanted); session.exited = true; continue; }
       }
       if (vm.out.length >= session.maxOutput) return 'output';
       if (session.asked) continue;
@@ -221,7 +254,7 @@ export class Engine {
     const {vm} = this, lost = vm.live || vm.end.lost;
     this.session = null; this.last = session.regs;
     if (lost) vm.live = false;
-    const result = this.state({exited: session.exited, ms: Math.round(session.used)});
+    const result = this.state({exited: session.exited, ms: Math.round(session.used), ...(session.memory ? {memory: session.memory} : nothing(session.wanted))});
     if (lost) { result.end = {timeout: true}; await this.finish(); return result; }
     // It crashed: step a second run to find where. Running out of memory is not a crash.
     if (vm.end.signal && !vm.end.memory && !session.interrupted) Object.assign(result, await this.findCrash(session.typed));
@@ -394,14 +427,30 @@ export class Engine {
   //          "from", put "to" there. Without "register": the first register that does.
   //   address: where the program goes in memory.
   //   lines: what to type, one line each time the program waits. Then its input ends.
+  //   set: a list of {label, offset, bytes}. Puts these bytes in memory before the first instruction.
+  // memory: as in run(), for every trial.
   // The caller compares the registers at the exit request with what they should be.
-  async trials({trials, limit, maxSteps = 300000}) {
+  async trials({trials, limit, maxSteps = 300000, memory}) {
     this.needsProgram();
-    const results = [];
-    return this.work(() => this.doTrials(results, trials, usable(limit, 3000), maxSteps),
-      () => [...results, {regs: null, changed: 0, steps: 0, out: this.output(), end: {stopped: true}}]);
+    const results = [], wanted = asked(memory);
+    return this.work(async () => {
+      try { return await this.doTrials(results, trials, usable(limit, 3000), maxSteps, wanted); }
+      catch (error) {
+        // A trial that cannot be done leaves no program behind: the next step begins the learner's own.
+        if (!(error instanceof Stopped)) try { await this.vm.abandon(); } catch { await this.recover(); }
+        throw error;
+      }
+    },
+      () => [...results, {regs: null, changed: 0, steps: 0, out: this.output(), end: {stopped: true}, ...nothing(wanted)}]);
   }
-  async doTrials(results, trials, limit, maxSteps) {
+  // Not done, and not counted, when the label is not there or has not so much room, or when the program may not change it.
+  put({label, offset = 0, bytes}) {
+    const at = this.place.labels.find(({name}) => name === label), data = Uint8Array.from(bytes);
+    if (!Number.isInteger(offset) || offset < 0 || data.length > MAX_READ) throw Error(`offset must be a whole number, 0 or more, and bytes at most ${MAX_READ}.`);
+    if (!at || !data.length || offset + data.length > at.size || this.place.parts.find(({name}) => name === at.section).fixed) return false;
+    return this.vm.poke(at.address + offset, data) === data.length;
+  }
+  async doTrials(results, trials, limit, maxSteps, wanted) {
     for (const trial of trials) {
       const built = this.built;
       let program;
@@ -410,9 +459,9 @@ export class Engine {
         try { await this.vm.abandon(); } catch { await this.recover(); }
         const address = Number(trial.address);
         if (!Number.isInteger(address) || address % 4096 || address < 0x10000 || address >= 0x40000000) throw Error('address must be a multiple of 4096, from 0x10000 to 0x3ffff000.');
-        const {ld, code} = await this.link('moved', '-Ttext-segment=0x' + address.toString(16));
+        const {ld, ...place} = await this.link('moved', built.source, '-Ttext-segment=0x' + address.toString(16));
         if (ld.status) throw Error('The program cannot go there: ' + ld.out);
-        program = {file: 'moved', code};
+        program = {file: 'moved', ...place};
       }
       await this.load(program);
       const {vm} = this, begin = now();
@@ -423,9 +472,9 @@ export class Engine {
         if (register !== undefined && index < 1) throw Error(`There is no register "${register}" to change.`);
         return {index, from: BigInt.asUintN(64, BigInt(from)), to};
       });
-      let regs = null, changed = 0, steps = 0;
+      let regs = null, memory = nothing(wanted), changed = (trial.set ?? []).filter(one => this.put(one)).length, steps = 0;
       while (vm.live && steps < maxSteps) {
-        if (this.atExit()) { regs = vm.regs(); await vm.resume(1000); break; }
+        if (this.atExit()) { regs = vm.regs(); if (wanted) memory = {memory: this.kept(wanted)}; await vm.resume(1000); break; }
         const quick = vm.stepNow();
         if (!quick) {
           const left = Math.max(1, limit - (now() - begin)), state = await this.feedAll(await vm.follow(left), lines, left);
@@ -442,7 +491,7 @@ export class Engine {
         if (!quick || steps % 256 === 0) { await vm.breathe(); if (now() - begin > limit) break; }
       }
       const result = {regs, changed, steps, entry, out: vm.text(),
-        end: !vm.live && !vm.end.lost ? vm.end : steps >= maxSteps ? {steps} : {timeout: true}};
+        end: !vm.live && !vm.end.lost ? vm.end : steps >= maxSteps ? {steps} : {timeout: true}, ...memory};
       results.push(result);
       if (result.end.steps) { try { await vm.abandon(); } catch { await this.recover(built); } }
       else if (result.end.timeout) await this.recover(built);
@@ -469,6 +518,38 @@ export function messages(text) {
 
 // Each instruction by its address: source line, the word in memory, the assembler's text for
 // it, and whether it is a system call.
+// The labels and the parts of a program, from objdump's lists. Its rows for symbols have letters before the
+// section: d for the section itself and f for the file.
+export function layout(text, source) {
+  const parts = [...text.matchAll(/^ *\d+ (\S+) +([0-9a-f]+) +([0-9a-f]+) .*\n +(.*\bALLOC\b.*)$/gm)].filter(([, , , , kind]) => !kind.includes('THREAD_LOCAL'))      // that is only a pattern, and has no address
+    .map(([, name, size, address, kind]) => ({name, address: parseInt(address, 16), size: parseInt(size, 16), fixed: kind.includes('READONLY')}));
+  const labels = [], own = new Set([...source.matchAll(/([\w.$]+)\s*(:?)/g)].filter(found => found[2]).map(found => found[1]));
+  for (const [, address, kind, section, name] of text.matchAll(/^([0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)) {
+    const part = parts.find(part => part.name === section);
+    // The linker adds names of its own. A learner may use one of them, as "end:".
+    if (!part || /[df]/.test(kind) || LINKER.test(name) && !own.has(name)) continue;
+    labels.push({name, address: parseInt(address, 16), section});
+  }
+  labels.sort((a, b) => a.address - b.address);
+  // Its size: up to the next one with a higher address, or to the end of its section.
+  let next = Infinity;
+  for (let n = labels.length; n--;) {
+    const {address, section} = labels[n], part = parts.find(part => part.name === section);
+    if (labels[n + 1]?.address > address) next = labels[n + 1].address;
+    labels[n].size = Math.max(0, Math.min(next, part.address + part.size) - address);
+  }
+  return {labels, parts};
+}
+const LINKER = /^(__global_pointer\$|__SDATA_BEGIN__|__BSS_END__|__bss_start|__DATA_BEGIN__|_?_?_?e(data|text|nd))$/;
+// What a page wants to know of the memory at the end. The bytes are null when the program never asked to exit.
+function asked(memory) {
+  if (memory === undefined) return;
+  if (!Array.isArray(memory) || memory.length > MAX_RANGES || !memory.every(one => typeof one?.label === 'string' && Number.isInteger(one.length) && one.length > 0 && one.length <= MAX_READ))
+    throw Error(`memory must be a list of at most ${MAX_RANGES} {label, length}, with a length from 1 to ${MAX_READ}.`);
+  return memory;
+}
+const nothing = wanted => wanted && {memory: wanted.map(() => null)};
+
 export function instructions(text) {
   const code = new Map();
   let line = 0;

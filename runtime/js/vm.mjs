@@ -239,11 +239,21 @@ export class VM {
   regs() { const at = this.M._rv_regs() >> 3; return Array.from(this.M.HEAPU64.subarray(at, at + 32)); }
   reg(i) { return this.M.HEAPU64[(this.M._rv_regs() >> 3) + i]; }
   setReg(i, value) { if (i) this.M.HEAPU64[(this.M._rv_regs() >> 3) + i] = BigInt.asUintN(64, BigInt(value)); }
-  read(address, size) {
-    const at = this.M._malloc(size), n = this.M._rv_mem(Number(address), at, size, 0, 1);
+  // The program's memory, while it is paused at an instruction. map: Linux may still have to
+  // put a page there, as it does at a program's first use. Only for an address that is known
+  // to be the program's: at any other one Linux would end the program.
+  get paused() { return this.live && !this.away; }
+  read(address, size, {map = false} = {}) {
+    const at = this.M._malloc(size), n = this.M._rv_mem(Number(address), at, size, 0, map ? 1 : 0);
     const bytes = this.M.HEAPU8.slice(at, at + Math.max(n, 0));
     this.M._free(at);
     return bytes;
+  }
+  // Gives how many bytes were written. The memory must be the program's to change.
+  poke(address, bytes) {
+    const at = this.put(bytes), n = this.M._rv_mem(Number(address), at, bytes.length, 1, 1);
+    this.M._free(at);
+    return Math.max(n, 0);
   }
 
   // The saved machine is the memory without the zeros at its end.

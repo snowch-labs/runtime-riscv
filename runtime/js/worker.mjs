@@ -5,7 +5,7 @@ import {Engine, hash} from './engine.mjs';
 import {download, network} from './download.mjs';
 
 // The requests a page may make. INTERFACE.md describes them.
-export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'interrupt', 'stop', 'restore', 'exec'];
+export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'read', 'interrupt', 'stop', 'restore', 'exec'];
 // Those that run something, so that "stop" and "interrupt" can end them.
 const WORK = ['build', 'run', 'step', 'trials', 'open', 'check', 'exec'];
 const base = new URL('.', import.meta.url);

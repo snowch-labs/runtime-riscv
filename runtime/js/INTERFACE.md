@@ -34,16 +34,17 @@ when it ends a request (below).
 | Name | Data | Reply |
 |---|---|---|
 | `start` | none | `load`, `restore`: times in milliseconds |
-| `build` | `source` | `ok`, `out`, `messages`, `code`; when it fails, `stage` in place of `code`: `assemble`, `link`, `size`, `memory` or `stopped` |
-| `run` | `limit` in milliseconds, 5000 if not given | a state |
+| `build` | `source` | `ok`, `out`, `messages`, `code`, `labels`; when it fails, `stage` in place of `code` and `labels`: `assemble`, `link`, `size`, `memory` or `stopped` |
+| `run` | `limit` in milliseconds, 5000 if not given; `memory` | a state, with `memory` if asked |
 | `step` | `restart`: true to begin again | a state, after one instruction |
-| `trials` | `trials`; `limit` in milliseconds, 3000 if not given; `maxSteps`, 300,000 if not given | a list of `regs`, `out`, `end`, `changed`, `steps`, `entry`, one for each trial |
+| `trials` | `trials`; `limit` in milliseconds, 3000 if not given; `maxSteps`, 300,000 if not given; `memory` | a list of `regs`, `out`, `end`, `changed`, `steps`, `entry`, and `memory` if asked, one for each trial |
 | `open` | `seconds`, 10 if not given; `turnMs` | an answer. Starts the program so that the page can type into it |
 | `type` | `line`, `turnMs` | an answer. Types one line and Enter |
 | `more` | `turnMs` | an answer. Lets a program go on whose last answer was `run` |
 | `end` | `turnMs` | an answer. Ends the input, as Ctrl+D does |
 | `close` | none | an answer. Ends the program |
 | `check` | `sets`, a list of `{lines, end}`; `seconds`; `outputMax` | a list of answers, one for each set |
+| `read` | `address`; `length`, 1 to 4096 | `address`, `bytes`. Memory of a paused program |
 | `interrupt` | `turnMs` | `interrupted`, `ended`, and `answer` for a program that `open` started. Ctrl+C |
 | `stop` | none | `stopped`: whether there was a request to end |
 | `restore` | none | nothing. Puts the machine back as it was when it started |
@@ -177,12 +178,12 @@ for the learner. Course and frame must have the same origin.
 |---|---|
 | `hello` | `runtime`, `version`, `saved`, `kept`, `storage`, `keep`, `sets` and `features` |
 | `start` | Starts the machine. Sends `{id, progress: [n, 100]}`. Gives `saved`, `kept`, `storage`, `status`, `checked` and `times` |
-| `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
+| `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `read`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
 | `stop` | Ends the machine, or a start that is not done. The program is gone, and saved files stay. A request that ran, `start` too, fails with `Stopped`. To end only what runs, use `interrupt` |
 | `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
 | `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
 
-`features` is `assembly`, `console`, `interrupt` and `network`. **Look there before using a
+`features` is `assembly`, `console`, `interrupt`, `network` and `memory`. **Look there before using a
 command,** and ignore fields that you do not know: a later version can have more of both.
 
 `start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
@@ -231,11 +232,45 @@ only then any other file.
 | `changed` | the numbers of the registers that the step changed (`step` only) |
 | `out`, `cut` | what the program printed; whether it was too long to keep |
 | `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}`. With `memory: true` beside the first two when Linux ran out of memory |
+| `memory` | the memory when it asked to exit (`run` only, and only if asked) |
 | `exited` | it asked to exit, and did not crash |
 | `crash` | after a crash: `line`, `past` (it ran past its last instruction) and `address` |
 
 Every register but `sp` is 0 when a program starts. Linux leaves old values
 there; the runtime clears them.
+
+## Memory
+
+Look for `memory` in `features` first. v0.1.0-rc.1 does not have it.
+
+`labels` in the reply to `build` is a list in the order of the addresses: `name`, `address`,
+`size` and `section`, such as `.data`, `.rodata`, `.bss` or `.text`.
+
+- `size` is the number of bytes up to the next higher address that has a label, or up to the end of
+  the section. So `numbers: .dword 7, 5, 12, 9` has 32. Two labels at one address have the same
+  size. Room that `.align` leaves after a label counts too.
+- A name that `.equ` sets to a number is not there, but one that it sets to an address is a
+  label too: `.equ second, numbers + 8` makes the `size` of `numbers` 8.
+- Labels that start with `.L` or are only a digit are not there, nor the linker's own names. Nor are
+  names in quotation marks with a space in them: their bytes count for the label before.
+
+`read` gives `length` bytes from `address`, a number or a BigInt, so a register works as it is.
+
+- `bytes` is a `Uint8Array`. It is shorter than `length` when the program has no memory after it,
+  and empty when it has none at `address`. A part of the stack that the program did not use
+  yet can be missing too. The labels' memory is there from the first step on.
+- `bytes` is `null` when no program is paused: before the first step, after the program ended,
+  while a step waits for a line, after `open`, `run` or a trial, also one that was refused, and after a
+  build that failed. That is no error. Keep
+  what the page showed last.
+- The program does not notice a read, also not one at a wrong address. There is one exception: when a
+  program took a page of its own `.data` or `.bss` away (`munmap`, or `mprotect` without access), a
+  read there, or `memory` in `run` and `trials`, ends it with signal 11. The next request works again.
+
+`memory` in `run` and `trials` is a list of at most 16 `{label, length}`. The reply then has a
+list `memory` in the same order: `{address, bytes}`, as they were when the program asked to
+exit. An entry is `null` when there is no such label, and all are when the program never asked to
+exit. It goes by label because a trial can move the program.
 
 ## Too much memory
 
@@ -258,10 +293,15 @@ Each trial runs the built program again with something changed:
   `register`, it is the first register that holds `from`;
 - `{address: n}` puts the program at another place in memory: a multiple of 4096, from
   0x10000 to 0x3ffff000;
+- `{set: [{label, offset, bytes}, ...]}` puts other bytes in memory before the first
+  instruction, such as another list to add up. `bytes` is a list of numbers or a `Uint8Array`, at
+  most 4096. `offset` is 0 if not given. Nothing is put, and nothing counted, when there is no
+  such label, when the bytes do not fit in its `size`, or when the program may not change
+  that memory (`.rodata`, `.text`);
 - `{lines: [...]}` types these lines when the program waits.
 
 One trial can have several of these. In the reply, `regs` are the registers when the
-program asked to exit, or `null` if it never did; `changed` is how many changes were made;
+program asked to exit, or `null` if it never did; `changed` is how many of `changes` and `set` were made;
 `entry` is the address of the first instruction.
 
 `end` is as in a state, or `{steps: n}` when the program was stopped after `maxSteps`
@@ -278,7 +318,6 @@ that works today. None of them is built yet.
 
 | Need | Addition | In `features` |
 |---|---|---|
-| Read memory | a request `read` with `address` and `length`, while a program is paused. It gives `bytes`, and says when the address is not there | `memory` |
 | More than one source file | `files`, a list of `{name, text}`, in `build` in place of `source`. `source` keeps working | `files` |
 | | `file` beside each `line`: in `messages`, `code`, `crash` and a state. With `source` alone it is not there | `files` |
 
@@ -287,6 +326,7 @@ that works today. None of them is built yet.
 | What | Limit |
 |---|---|
 | Source | 48 KB |
+| Memory in one answer | 4096 bytes for `read` and for each entry of `memory`, and 16 entries |
 | Output kept | 64 KB, then `cut` is true. `open` ends the program there, and `check` at 4 KB unless the request says otherwise |
 | Time | `run` 5 s and a trial 3 s, unless the request says otherwise. A step 5 s |
 | Requests | one at a time |
@@ -318,5 +358,6 @@ members of a `VM`. A test checks the list.
 | `abandon` | End a program that has not ended |
 | `breathe`, `halt`, `hurry` | Let the page's messages in; when `halt` is true, throw `Stopped`; when `hurry` is true, `follow` gives `running` at once |
 | `pc`, `reg`, `regs`, `setReg` | Read and set registers |
+| `paused`, `read`, `poke` | Whether the program is at an instruction; its memory. With `map`, `read` lets Linux put the page there first |
 | `live`, `end`, `out`, `text`, `cut` | Whether a program is there, how it ended, what it printed (`out` as bytes) |
 | `restore` | Go back to the saved machine |

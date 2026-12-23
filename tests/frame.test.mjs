@@ -116,7 +116,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   const {caches, env: e, s} = env();
   const commands = frame.commands(e);
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-riscv', version: VERSION, base: BASE, saved: 'none',
-    kept: {files: 0, bytes: 0}, storage: true, keep: true, sets: {}, features: ['assembly', 'console', 'interrupt', 'network']});
+    kept: {files: 0, bytes: 0}, storage: true, keep: true, sets: {}, features: ['assembly', 'console', 'interrupt', 'network', 'memory']});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);
@@ -1141,7 +1141,7 @@ test('the machine\'s requests go to the machine as they are, and nothing else do
   await assert.rejects(async () => commands.open({}), {code: 'not-started'});
   assert.deepEqual(await commands.interrupt(), {interrupted: false, ended: true}, 'before a start');
   await commands.start();
-  const names = ['build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'interrupt'];
+  const names = ['build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'read', 'interrupt'];
   for (const name of names) assert.deepEqual(await commands[name]({x: name}), {name, data: {x: name}});
   assert.deepEqual(t.asked.map(([name]) => name), names);
   await assert.rejects(async () => commands.run({script: 'ls'}), {code: 'bad-request', message: /does not run shell scripts/});
