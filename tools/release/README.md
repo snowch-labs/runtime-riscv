@@ -65,7 +65,8 @@ nothing to check, because every release builds every file from the source beside
    every file, publishes binaries and source together as a prerelease, and downloads each file
    again without signing in. If a download is wrong, it removes the offline archive, never a source file.
 3. In a second pull request, add the version to `release/hosted.json` and set
-   `release/manifest.json` back to `null`. After the merge, `pages.yml` checks every source file
+   `release/manifest.json` back to `null`. Look again after the branch took in `main`: git then keeps the old
+   manifest without a conflict, and `preflight` refuses it. After the merge, `pages.yml` checks every source file
    again, and then serves the version. At most two versions are served. Between the two merges the
    site says that the version is not hosted yet.
 

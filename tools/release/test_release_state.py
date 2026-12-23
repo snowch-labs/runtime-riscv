@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Ported from tools/checks/test_release_state.py of snowch-labs/runtime-linux (MIT), its pull request 16.
+import contextlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -55,6 +57,34 @@ class Repository(unittest.TestCase):
             self.assertEqual(m['expect']['snapshot'], {'sha256': row['sha256'], 'size': row['size']})
             built = {n: [1, str(i % 10) * 64] for i, n in enumerate((*inventory.policy()[0]['sources'], 'inventory.json'))}
             pipeline.render(m, built, 'a' * 40, pipeline.notes_template(m))
+
+
+class Leftover(unittest.TestCase):
+    """A second pull request hosts the version and sets the manifest back to null, both together."""
+
+    def run_main(self, manifest, hosted):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = write(Path(tmp), json.dumps(manifest).encode(), json.dumps({'hosted': hosted}).encode())
+            (release/'notes').mkdir()
+            (release/'notes/rc2.md').write_text('notes\n')
+            with contextlib.redirect_stdout(io.StringIO()):
+                state.main(Path(tmp))
+
+    def test_a_hosted_version_is_not_named_again(self):
+        old, new = 'v0.1.0-rc.1', 'v0.1.0-rc.2'
+        m = {'version': new, 'title': 'New', 'notes': 'notes/rc2.md'}
+        for fine in ((m, [old]), (None, [old, new]), (None, [])):
+            self.run_main(*fine)
+        with self.assertRaisesRegex(ValueError, 'hosted.json has v0.1.0-rc.2, .* Set manifest.json back to null'):
+            self.run_main(m, [old, new])
+
+    def test_it_never_stops_a_takedown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = write(Path(tmp), b'{"version": "v0.1.0-rc.2", "title": "New", "notes": "notes/rc2.md"}',
+                            b'{"hosted": ["v0.1.0-rc.2"]}')
+            (release/'notes').mkdir()
+            (release/'notes/rc2.md').write_text('notes\n')
+            self.assertEqual(state.check(Path(tmp))[1], ['v0.1.0-rc.2'])
 
 
 class Manifest(unittest.TestCase):
