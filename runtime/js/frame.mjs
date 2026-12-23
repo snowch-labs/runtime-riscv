@@ -256,10 +256,11 @@ export const totals = (manifest) => ({files: manifest.files.length,
 // - assembly: build, run, step and trials of an assembly program (INTERFACE.md);
 // - console: type into a running program (open, type, more, end, close, check);
 // - interrupt: Ctrl+C;
+// - memory: the labels in the answer to build, read, and memory and set in run and trials;
 // - network: the event {event: 'network', state, path} while files do not come.
-export const FEATURES = Object.freeze(['assembly', 'console', 'interrupt', 'network']);
+export const FEATURES = Object.freeze(['assembly', 'console', 'interrupt', 'network', 'memory']);
 // The commands that go to the machine as they are. INTERFACE.md describes them.
-const MACHINE = ['build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'interrupt'];
+const MACHINE = ['build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'read', 'interrupt'];
 
 // Plain words for a runtime that could not start or that stopped by itself.
 export function crashed(error, offline = false) {

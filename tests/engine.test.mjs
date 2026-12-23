@@ -517,3 +517,106 @@ for (const [name, body] of [
   await build(wrap('li t0, 3'));
   assert.deepEqual((await soon(machine.run({limit: 2000}))).end, {status: 0});
 });
+
+// Memory.
+const LIST = '.data\nnumbers: .dword 7, 5, 12, 9\n.section .rodata\nfixed: .dword 77\n.bss\n.align 12\nroom: .zero 9000\n.text\n.globl _start\n_start:\n' +
+  'la t0, numbers\nld t1, 8(t0)\naddi t1, t1, 1\nsd t1, 8(t0)\naddi sp, sp, -16\nsd t1, 8(sp)\nli a0, 0\nli a7, 93\necall\n';
+const at = (built, name) => built.labels.find(label => label.name === name)?.address;
+const words = bytes => Array.from(new BigUint64Array(bytes.slice().buffer), Number);
+const memory = (address, length) => machine.read({address, length}).bytes;
+
+test('build gives the labels, their sizes and their sections, and only the program\'s own', async () => {
+  const names = built => built.labels.map(({name, size, section}) => [name, size, section]);
+  assert.deepEqual(names(await build(LIST)), [['_start', 40, '.text'], ['fixed', 8, '.rodata'], ['numbers', 32, '.data'], ['room', 9000, '.bss']]);
+  // Two at one address, one at the end, a name that the linker also uses, and some that are not labels.
+  const built = await build('.equ n, 4\n.data\na:\nb: .byte 1\n.align 3\n.Lc: .dword 2\nmy_end:\nend:\n.text\n.globl _start\n_start:\n1: la t0, _end\nj 1b\n');
+  assert.deepEqual(names(built).slice(1), [['a', 16, '.data'], ['b', 16, '.data'], ['my_end', 0, '.data'], ['end', 0, '.data']]);
+  assert.equal(at(built, 'a'), at(built, 'b'));
+  // Neighbours, and memory of a thread, which has no address of its own.
+  assert.deepEqual(names(await build('.data\na: .byte 1\nb: .byte 2, 3\nc: .byte 4\n.section .tbss,"awT",@nobits\nt: .zero 64\n.text\n.globl _start\n_start: nop\n')),
+    [['_start', 4, '.text'], ['a', 1, '.data'], ['b', 2, '.data'], ['c', 1, '.data']]);
+});
+test('reads the memory of a paused program, from the first step on', async () => {
+  const built = await build(LIST), numbers = at(built, 'numbers');
+  assert.equal(memory(numbers, 8), null, 'before the first step');
+  let state = await machine.step();
+  assert.deepEqual(words(memory(numbers, 32)), [7, 5, 12, 9]);
+  assert.deepEqual(words(memory(BigInt(at(built, 'fixed')), 8)), [77]);
+  assert.deepEqual([memory(at(built, 'room') + 4090, 4096).length, memory(at(built, 'room') + 8999, 1)], [4096, Uint8Array.of(0)]);
+  for (let i = 0; i < 6; i++) state = await machine.step();
+  assert.deepEqual(words(memory(numbers, 32)), [7, 6, 12, 9]);
+  assert.deepEqual(words(memory(state.regs[2] + 8n, 8)), [6]);
+  while (!state.end) state = await machine.step();
+  assert.deepEqual([state.end, memory(numbers, 8)], [{status: 0}, null]);
+});
+test('a program does not notice a read, wherever it is', async () => {
+  const built = await build(LIST), walk = async look => {
+    const seen = [];
+    let state = await machine.step({restart: true});
+    for (; !state.end; state = await machine.step()) { seen.push([state.pc, state.regs]); look(state); }
+    return [seen, state.end, state.regs];
+  };
+  const plain = await walk(() => {});
+  assert.deepEqual(await walk(({regs}) => {
+    for (const address of [0, 8, 0x10000000, 2 ** 40, 2 ** 47, 2n ** 63n, 2n ** 64n - 1n, 0xffffffff80000000n]) assert.equal(memory(address, 4096).length, 0, String(address));
+    memory(regs[2] - 4096n, 4096); memory(regs[2], 4096);
+    assert.equal(memory(2 ** 47 - 1, 4096).length, 1, 'the last byte of the stack');
+    for (const {address} of built.labels) assert.equal(memory(address, 8).length, 8);
+    // Up to the end of what is there, and no further.
+    const rest = memory(at(built, 'room') + 8999, 4096).length;
+    assert.ok(rest >= 1 && rest < 4096, String(rest));
+  }), plain);
+});
+test('memory is null while a program runs or waits, and after a Stop', async () => {
+  const ECHO = '.globl _start\n_start:\nli a0, 0\nla a1, line\nli a2, 8\nli a7, 63\necall\n1: j 1b\n.data\nline: .dword 3\n', line = at(await build(ECHO), 'line');
+  let state = await machine.step();
+  assert.deepEqual(words(memory(line, 8)), [3]);
+  while (!state.waiting) state = await machine.step();
+  assert.equal(memory(line, 8), null, 'a step that waits');
+  await machine.type({line: 'ab'});
+  assert.deepEqual([...memory(line, 4)], [97, 98, 10, 0]);
+  assert.equal((await machine.open({turnMs: 30})).state, 'wait');
+  assert.equal(memory(line, 8), null, 'open waits');
+  for (const turnMs of [0, 5, 40]) { await machine.type({line: 'ab', turnMs}).catch(() => {}); assert.equal(memory(line, 8), null, 'open runs'); }
+  await machine.close();
+  assert.equal(memory(line, 8), null, 'closed');
+  await machine.run({limit: 50});
+  assert.equal(memory(line, 8), null, 'after a run');
+});
+test('refuses an address or a length that makes no sense', async () => {
+  await build(LIST); await machine.step();
+  for (const address of [undefined, null, '65768', -1, -1n, 1.5, NaN, Infinity]) assert.throws(() => memory(address, 8), /address must be/, String(address));
+  for (const length of [undefined, 0, -8, 1.5, 4097, '8', NaN]) assert.throws(() => memory(65768, length), /length must be/, String(length));
+  for (const wanted of [{}, [{}], [{label: 'numbers'}], [{label: 'numbers', length: 4097}], Array(17).fill({label: 'numbers', length: 1})]) {
+    await assert.rejects(machine.run({memory: wanted}), /memory must be/);
+    await assert.rejects(machine.trials({trials: [{}], memory: wanted}), /memory must be/);
+  }
+});
+test('run and trials give the memory at the exit', async () => {
+  const built = await build(LIST), wanted = [{label: 'numbers', length: 32}, {label: 'gone', length: 8}];
+  const done = await machine.run({memory: wanted});
+  assert.deepEqual([done.memory[0].address, words(done.memory[0].bytes), done.memory[1]], [at(built, 'numbers'), [7, 6, 12, 9], null]);
+  assert.equal('memory' in await machine.run(), false);
+  const set = (...bytes) => ({set: [{label: 'numbers', offset: 8, bytes}]}), moved = 0x200000;
+  const results = await machine.trials({memory: wanted, trials: [{}, set(40, 1), {address: moved, ...set(50)}, {}]});
+  assert.deepEqual(results.map(({changed, memory: [{bytes}]}) => [changed, words(bytes)[1]]), [[0, 6], [1, 297], [1, 51], [0, 6]]);
+  assert.ok(results[2].memory[0].address > moved);
+  // Never put where it would hurt: no label, no room, not the program's to change.
+  const no = [{label: 'gone', bytes: [1]}, {label: 'numbers', offset: 30, bytes: [1, 2, 3]}, {label: 'numbers', offset: 32, bytes: [1]}, {label: 'fixed', bytes: [1]}, {label: '_start', bytes: [0]}, {label: 'numbers', bytes: []}];
+  const [same] = await machine.trials({memory: wanted, trials: [{set: no}]});
+  assert.deepEqual([same.changed, same.end, words(same.memory[0].bytes)], [0, {status: 0}, [7, 6, 12, 9]]);
+  for (const bad of [{offset: -1, bytes: [1]}, {offset: 0.5, bytes: [1]}, {bytes: Array(4097).fill(1)}]) await assert.rejects(machine.trials({trials: [{set: [{label: 'numbers', ...bad}]}]}), /offset must be/);
+  // On pages that nothing used yet, and with a name that the linker also uses.
+  await build('.data\n.zero 20000\nend: .dword 1\n.zero 20000\n.globl _start\n.text\n_start: li a7, 93\necall\n');
+  const far = await machine.trials({memory: [{label: 'end', length: 8}], trials: [{}, ...[{}, {address: moved}].map(trial => ({...trial, set: [{label: 'end', bytes: [9]}]}))]});
+  assert.deepEqual(far.map(({changed, end, memory: [one]}) => [changed, end, words(one.bytes)]), [[0, {status: 0}, [1]], [1, {status: 0}, [9]], [1, {status: 0}, [9]]]);
+  // A program that never asked to exit.
+  await build('.globl _start\n_start: j _start\n.data\nnumbers: .dword 1\n');
+  assert.deepEqual((await machine.run({limit: 50, memory: wanted})).memory, [null, null]);
+  assert.deepEqual((await machine.trials({trials: [{}], maxSteps: 20, memory: wanted}))[0].memory, [null, null]);
+  for (const name of ['run', 'trials']) {
+    const cut = machine[name]({trials: [{}], memory: wanted});
+    setTimeout(() => machine.stop(), 60);
+    assert.deepEqual([await cut].flat()[0].memory, [null, null], name);
+  }
+});

@@ -118,7 +118,7 @@ const steps = {
   async 'a first visit builds first, then keeps the notices, then the files'() {
     await fresh(); await visit();
     const hello = await ask('hello');
-    assert.deepEqual([hello.runtime, hello.version, hello.saved, hello.features], [site.runtime, site.version, 'none', ['assembly', 'console', 'interrupt', 'network']]);
+    assert.deepEqual([hello.runtime, hello.version, hello.saved, hello.features], [site.runtime, site.version, 'none', ['assembly', 'console', 'interrupt', 'network', 'memory']]);
     assert.equal((await raw('run')).code, 'not-started');
     const began = Date.now();
     const start = await ask('start');
@@ -149,6 +149,14 @@ const steps = {
     await visit(); await ask('start'); await works();
     assert.deepEqual(await events(), []);
     state.online = true;
+  },
+  async 'the memory of a paused program'() {
+    const {labels: [, list]} = await ask('build', {source: '.globl _start\n_start: nop\n' + EXIT + '.data\nlist: .dword 7, 5\n'});
+    await ask('step');
+    const {bytes} = await ask('read', {address: list.address, length: list.size});
+    assert.deepEqual([list.name, Object.values(bytes)], ['list', [7, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0]]);
+    const {memory} = await ask('run', {memory: [{label: 'list', length: 1}, {label: 'none', length: 1}]});
+    assert.deepEqual([Object.values(memory[0].bytes), memory[1]], [[7], null]);
   },
   async 'typing, Ctrl+C and Stop'() {
     await visit(); await ask('start');
