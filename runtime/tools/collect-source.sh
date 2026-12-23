@@ -28,7 +28,8 @@ while IFS=$'\t' read -r sum file url lasting; do
   ln "$D/$file" "$S/${file//\~/.}" 2>/dev/null || cp "$D/$file" "$S/${file//\~/.}"
 done
 # Our patches, front end, boot loader, helper, settings and scripts, and the settings as the builds expanded them.
-T=$(mktemp -d); (cd "$ROOT" && git archive --prefix=runtime-riscv/ HEAD .) | tar xf - -C "$T"
+# Git gives the group the right to write, and tar keeps that only when it runs as root. So say the modes here.
+T=$(mktemp -d); (cd "$ROOT" && git -c tar.umask=022 archive --prefix=runtime-riscv/ HEAD .) | tar xf - -C "$T"
 mkdir -p "$T/runtime-riscv/runtime/expanded"
 "$HERE/tools/kernel-settings.sh" "$B/bin/kernel.config.full" >"$T/runtime-riscv/runtime/expanded/kernel.config.full"
 cp "$B/bin/busybox.config.full" "$T/runtime-riscv/runtime/expanded/"

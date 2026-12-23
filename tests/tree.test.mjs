@@ -45,6 +45,13 @@ test('every source file belongs to a component, with its licence texts', () => {
     for (const text of s.licences) assert.ok(notices.includes('licences/' + text), `${s.file}: ${text}`);
   }
 });
+test('the file modes in the source do not depend on who builds it', () => {
+  const [command] = fs.readFileSync(at('runtime/tools/collect-source.sh'), 'utf8').match(/git [^|)]*archive --prefix=runtime-riscv\/ HEAD \./);
+  const list = execFileSync('bash', ['-o', 'pipefail', '-c', command + ' | tar tvf -'], {cwd: root, maxBuffer: 1 << 24}).toString().trim().split('\n');
+  assert.ok(list.length > 20);
+  // Root's tar keeps the modes in the archive. Anyone else's takes away what umask 022 does.
+  for (const line of list) assert.match(line, /^(drwxr-xr-x|-rwxr-xr-x|-rw-r--r--) /);
+});
 test('the kernel settings in the source do not depend on the build machine', () => {
   const temp = fs.mkdtempSync(os.tmpdir() + '/settings-');
   const get = lines => {
