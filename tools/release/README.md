@@ -106,8 +106,11 @@ again. It takes a version down at once when a file is missing or has other bytes
 
 Passing faults take a version down only after 24 hours of failed checks of that version, one after the other. The issue's
 body keeps since when, in a hidden last line. Leave that line as it is: without it, the hours start again. They also start again
-when no check ran for 12 hours. When two such issues are open, the check goes on with the oldest: close the other. A suspension that is
-not recorded has an issue of its own, "Record a suspension".
+when no check ran for 12 hours. When two such issues are open, the check goes on with the oldest, and a check that passes
+closes both. A suspension that is not recorded has an issue of its own, "Record a suspension".
+
+When GitHub refuses a read or a write, the report tries again for about a minute. A check is done only when its report
+has ended. After a report that failed, the next scheduled run checks again.
 
 **GitHub stops scheduled workflows in a public repository after 60 days without activity.** The check
 then no longer runs, and nothing here can notice. To start it again, open
