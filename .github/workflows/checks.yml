@@ -68,7 +68,7 @@ jobs:
           ALLOW_OTHER_TOOLS: '1'
         run: runtime/build.sh
       - name: Test the engine
-        run: node --test tests/engine.test.mjs
+        run: node --test tests/engine.test.mjs tests/worker.test.mjs
       - name: Try it in a browser, with and without a network
         # The version folder as a release makes it. The runner's own Chrome. npm ci takes
         # only the exact Playwright in the lock file.

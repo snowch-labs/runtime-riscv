@@ -6,6 +6,8 @@ import {download, network} from './download.mjs';
 
 // The requests a page may make. INTERFACE.md describes them.
 export const REQUESTS = ['start', 'build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'interrupt', 'stop', 'restore', 'exec'];
+// Those that run something, so that "stop" and "interrupt" can end them.
+const WORK = ['build', 'run', 'step', 'trials', 'open', 'check', 'exec'];
 const base = new URL('.', import.meta.url);
 let engine, starting;
 
@@ -27,7 +29,7 @@ const parse = buffer => { try { return JSON.parse(new TextDecoder().decode(buffe
 const isInfo = buffer => { const info = parse(buffer); return [info?.emulator, info?.sha256, info?.downloadSha256].every(text => /^[0-9a-f]{64}$/.test(text)); };
 const matches = (...names) => async (buffer, info) => !globalThis.crypto?.subtle || names.map(name => info[name]).includes(await hash(buffer));
 
-// tell: {part(from 0 to 1), network({state, path})}
+// tell: {part(from 0 to 1), network({state, path}), ended(): whether it was stopped before it began}
 export async function handle(name, data, tell = {}) {
   if (!REQUESTS.includes(name)) throw Error(`There is no request "${name}".`);
   if (name === 'start') {
@@ -50,6 +52,7 @@ export async function handle(name, data, tell = {}) {
   if (name === 'stop') return engine?.stop() ?? {stopped: false};
   if (name === 'interrupt' && !engine) return {interrupted: false, ended: true};    // still starting
   await handle('start', null, tell);
+  engine.early = tell.ended?.() === true;
   return engine[name](data ?? {});
 }
 
@@ -64,12 +67,21 @@ export function failure(error) {
 
 if (typeof WorkerGlobalScope !== 'undefined') {
   let chain = Promise.resolve();
+  let left = [];                         // requests that the engine does not have yet
   onmessage = ({data: {id, name, data}}) => {
     if (name === 'interrupt') engine?.hurry();
+    if (name === 'stop' || name === 'interrupt') {
+      // Nothing runs at this moment: the machine starts, or gets ready again after the request
+      // before. The first request that waits for that is the one to end, however often the page asks.
+      const next = !engine?.busy && left.find(mine => WORK.includes(mine.name));
+      if (next) { next.ended = true; postMessage({id, reply: name === 'stop' ? {stopped: true} : {interrupted: true, ended: true}}); return; }
+    }
     if (name === 'stop' || (engine ? engine.urgent(name) : name === 'interrupt')) { handle(name, data).then(reply => postMessage({id, reply})); return; }
+    const mine = {name, ended: false}, begins = () => { left = left.filter(other => other !== mine); return mine.ended; };
+    left.push(mine);
     chain = chain.then(async () => {
-      try { postMessage({id, reply: await handle(name, data, {part: part => postMessage({id, part}), network: event => postMessage({event: 'network', ...event})})}); }
-      catch (error) { postMessage({id, ...failure(error)}); }
+      try { postMessage({id, reply: await handle(name, data, {ended: begins, part: part => postMessage({id, part}), network: event => postMessage({event: 'network', ...event})})}); }
+      catch (error) { begins(); postMessage({id, ...failure(error)}); }
     });
   };
   postMessage({event: 'ready'});

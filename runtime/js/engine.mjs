@@ -21,7 +21,7 @@ export const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle
 
 export class Engine {
   // files: {factory, options, info, wasm(), packed()}. packed() gives the saved machine, compressed or not.
-  constructor(files) { this.files = files; this.busy = false; }
+  constructor(files) { this.files = files; this.busy = this.early = this.loaded = false; }
 
   async start() {
     const begin = now();
@@ -70,11 +70,12 @@ export class Engine {
   // Do one request so that stop() can end it. The program that was running is lost, so
   // the machine is restored and the learner's program is built again. After a stopped
   // build there is no program: the old one is not what the learner asked for.
+  // early: the page stopped this request while it waited. Then nothing of it runs. The worker sets it for each request.
   async work(job, ended, {keep = true} = {}) {
     if (this.working) return job();                    // part of a request that is already here
     const built = keep ? this.built : null;
-    this.working = this.busy = true; this.vm.halt = false;
-    try { return await job(); }
+    this.working = this.busy = true; this.vm.halt = this.early;
+    try { if (this.early) { this.unload(); throw new Stopped(); } return await job(); }
     catch (error) {
       if (!this.vm.halt) throw error;
       this.vm.halt = false;
@@ -137,18 +138,22 @@ export class Engine {
 
   // Get the program to its first instruction. A program that was still there ends.
   async load({file = 'program', code = this.built.code} = {}) {
-    this.session = this.pending = null;
+    this.session = this.pending = null; this.loaded = false; this.steps = 0;
     try { await this.vm.abandon(); } catch { await this.recover(); }
     const stop = await this.vm.debug('./' + file);
     if (stop.kind !== 'stop') { await this.restore(); throw Error('The program did not start. It may need more memory than this machine has.'); }
     this.code = code;
-    this.steps = 0;
+    this.loaded = true;
   }
 
+  // Until a program is loaded, what the console said last is not its output, and nothing of
+  // the program before belongs in its state.
+  unload() { this.loaded = false; this.last = null; this.steps = this.ran = 0; }
+  output() { return this.loaded ? this.vm.text() : ''; }
   state(extra = {}) {
     const {vm} = this;
     return {live: vm.live, line: vm.live ? this.line(vm.pc()) : 0, pc: vm.live ? vm.pc() : null, regs: vm.live ? vm.regs() : this.last,
-      out: vm.text(), cut: vm.cut, end: vm.live ? null : vm.end, steps: this.steps, ...extra};
+      out: this.output(), cut: this.loaded && vm.cut, end: vm.live ? null : vm.end, steps: this.steps, ...extra};
   }
 
   // Run to the end. Registers are read when the program asks to exit.
@@ -356,7 +361,7 @@ export class Engine {
   }
   async doStep(restart) {
     if (this.pending && !restart) return this.stepWaits();
-    if (restart || !this.vm.live || this.session) { await this.load(); this.last = null; }
+    if (restart || !this.vm.live || this.session) { this.unload(); await this.load(); }
     const {vm} = this, pc = vm.pc(), before = vm.regs(), ran = this.ran = this.line(pc), exited = this.atExit();
     this.pending = {pc, before, ran, exited};
     return this.endStep(await vm.step(5000));
@@ -394,7 +399,7 @@ export class Engine {
     this.needsProgram();
     const results = [];
     return this.work(() => this.doTrials(results, trials, usable(limit, 3000), maxSteps),
-      () => [...results, {regs: null, changed: 0, steps: 0, out: this.vm.text(), end: {stopped: true}}]);
+      () => [...results, {regs: null, changed: 0, steps: 0, out: this.output(), end: {stopped: true}}]);
   }
   async doTrials(results, trials, limit, maxSteps) {
     for (const trial of trials) {

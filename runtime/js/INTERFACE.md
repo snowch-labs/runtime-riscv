@@ -76,6 +76,20 @@ its own reply, in which `end` is `{stopped: true}` (for `build`, `stage` is
 stopped `build` there is no program, because the old one is not what was asked for.
 Requests behind it still run. If nothing was running, `stopped` is false.
 
+**When Stop comes at the very start.** These rules hold for `stop` and for `interrupt`:
+
+- A Stop that comes after the request ends it, also while the program is only being
+  loaded. Nothing of it may have run then, and `out` is empty.
+- After a request that was cut off, the machine gets ready again, which takes up to about a
+  second. A Stop in that time, or while the machine starts, ends the first `build`, `run`,
+  `step`, `trials`, `open` or `check` that waits already. (The frame takes none of these
+  before `start` has answered.)
+- **A Stop that comes before the request ends nothing.** The answer then says so: `stopped`
+  or `interrupted` is false. So a page must remember that Stop was pressed, and look
+  before it sends each request of the same task: after `build`, and before `run`.
+- A page may send Stop again until the reply is there. Messages keep their order. So when
+  the page waits for the reply before it sends the next request, no Stop reaches that one.
+
 ## Typed input
 
 `open` starts the built program and answers when it waits for a line, when it ends,
