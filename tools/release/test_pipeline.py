@@ -7,6 +7,7 @@ import datetime
 import gzip
 import hashlib
 import http.server
+import inspect
 import io
 import json
 from pathlib import Path
@@ -531,7 +532,8 @@ class Publish(Temp):
         self.assertEqual(weekly(down), dict(hosted=False, unrecorded=True, definite=[], transient=[]))
         self.assertEqual(looks, [], 'a version that is down is not looked for on the site')
         down['versions'][fx.VERSION]['recorded'] = True
-        self.assertFalse(weekly(down)['unrecorded'])
+        self.assertIs(weekly(down)['unrecorded'], False)
+        self.assertIsNone(weekly(None)['unrecorded'], 'the site did not say')
         self.hub.fail = {'download': {'linux.tar.xz': 404}}
         self.assertTrue(weekly(down)['definite'])
         self.hub.fail = {}
@@ -566,16 +568,21 @@ class Publish(Temp):
         for again in ({}, {'attempt': '2'}, {'event': 'workflow_dispatch', 'attempt': '2'}):
             with self.assertRaisesRegex(ValueError, 'main has moved on'):
                 site(**again)
-        site(event='workflow_dispatch')                 # main may move while a takedown runs
+        up = p['status']
+        site(up, event='workflow_dispatch')             # main may move while a takedown runs
         # But not when a pull request changed meanwhile what else is to be served.
         for change in ({'suspended': [fx.VERSION]}, {'hosted': [fx.VERSION, 'v0.1.0-rc.2']}, {'hosted': []}):
             self.hub.main = {'hosted': [fx.VERSION], 'suspended': [], **change}
             with self.assertRaisesRegex(ValueError, 'main changed since this takedown was planned: v0.1.0-rc.[12]. '):
-                site(event='workflow_dispatch')
+                site(up, event='workflow_dispatch')
         self.hub.main = {'hosted': [fx.VERSION], 'suspended': []}
         # Its own version is out, also when GitHub's list does not show this run yet.
         state = Root(self.tmp/'state', None, hosted=[fx.VERSION]).root
-        site(event='workflow_dispatch', **hosting.plan(self.hub.api, [fx.VERSION], live, state))
+        site(up, event='workflow_dispatch', **hosting.plan(self.hub.api, [fx.VERSION], up, state))
+        # Another deploy ended while the takedown ran: the site is not what the plan was made from.
+        more = {'versions': {**up['versions'], 'v0.1.0-rc.9': {'state': 'hosted'}}}
+        with self.assertRaisesRegex(ValueError, 'The site changed since this takedown was planned: v0.1.0-rc.9. '):
+            site(more, event='workflow_dispatch', **hosting.plan(self.hub.api, [fx.VERSION], up, state))
         e, state = env(GITHUB_SHA=fx.COMMIT), Root(self.tmp/'state', None, hosted=[fx.VERSION]).root
         with self.assertRaisesRegex(ValueError, 'main has moved on'):
             hosting.planned(e, self.hub.api, (), lambda: live, state)
@@ -686,14 +693,56 @@ class Decide(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Taken down since this deploy was planned: v0.1.0-rc.1'):
             hosting.still_right(p, {'versions': {self.V1: {'state': 'hosted'}}}, {self.V1, self.V3})
 
-    def test_a_takedown_undoes_nothing_that_main_changed_meanwhile(self):
-        served = {'served': [self.V2]}                                      # the takedown of V1 leaves V2
-        hosting.takedown_fits(served, {self.V1, self.V2}, {self.V1})
-        hosting.takedown_fits(served, {self.V2}, {self.V1})                 # its record is merged already
-        with self.assertRaisesRegex(ValueError, 'planned: v0.1.0-rc.2. '):
-            hosting.takedown_fits(served, {self.V1}, {self.V1})             # V2 suspended meanwhile
-        with self.assertRaisesRegex(ValueError, 'planned: v0.1.0. '):
-            hosting.takedown_fits(served, {self.V2, self.V3}, {self.V1})    # V3 hosted meanwhile
+    def test_a_takedown_undoes_nothing_that_main_or_the_site_changed_meanwhile(self):
+        def live(*up):
+            return {'versions': {v: {'state': 'hosted'} for v in up}}
+        p = {'served': [self.V2], 'removed': [self.V1], 'wanted': [self.V1, self.V2]}   # takes down V1, leaves V2
+        both, out = live(self.V1, self.V2), {self.V1}
+        hosting.takedown_fits(p, {self.V1, self.V2}, both, out)
+        hosting.takedown_fits(p, {self.V2}, both, out)                      # its record is merged already
+        hosting.takedown_fits(p, {self.V2}, live(self.V2), out)             # another run took it down already
+        hosting.takedown_fits(p, {self.V1, self.V2}, None, out)
+        with self.assertRaisesRegex(ValueError, 'main changed since this takedown was planned: v0.1.0-rc.2. '):
+            hosting.takedown_fits(p, {self.V1}, both, out)                  # V2 suspended meanwhile
+        with self.assertRaisesRegex(ValueError, 'main changed since this takedown was planned: v0.1.0. '):
+            hosting.takedown_fits(p, {self.V1, self.V2, self.V3}, both, out)    # V3 hosted meanwhile
+        with self.assertRaisesRegex(ValueError, 'The site changed since this takedown was planned: v0.1.0. '):
+            hosting.takedown_fits(p, {self.V1, self.V2}, live(self.V1, self.V2, self.V3), out)
+        with self.assertRaisesRegex(ValueError, 'The site changed since this takedown was planned: v0.1.0-rc.2. '):
+            hosting.takedown_fits(p, {self.V1, self.V2}, live(self.V1), out)
+
+    def test_a_takedown_only_takes_down(self):
+        # main swapped V1 for V3, and no deploy has served that yet. A course still pins V1.
+        rows = [{'tag_name': 'runtime-riscv-' + v, 'draft': False,
+                 'assets': [{'name': 'inventory.json', 'digest': 'sha256:' + n * 64}]}
+                for v, n in ((self.V1, '1'), (self.V2, '2'), (self.V3, '3'))]
+
+        def plan(live, down=(), hosted=(self.V2, self.V3), suspended=(), **more):
+            with tempfile.TemporaryDirectory() as tmp:
+                return hosting.plan(Api(releases=rows), down, live, Root(tmp, None, hosted=hosted, suspended=suspended, **more).root,
+                                    fetch=lambda url: (404, None))
+        before = plan(None, hosted=[self.V1, self.V2])['status']
+        self.assertEqual(before['versions'][self.V3]['pending'], True)
+        p = plan(before, [self.V2])
+        self.assertEqual((p['served'], p['removed'], p['removal_only']), ([self.V1], [self.V2], True))
+        self.assertEqual(p['status']['versions'][self.V3], before['versions'][self.V3], 'still to be hosted')
+        p = plan(before, [self.V1])
+        self.assertEqual((p['served'], p['removed']), ([self.V2], [self.V1]))
+        # So the swap's own deploy still checks the source files of V3.
+        swap = plan(p['status'])
+        self.assertEqual((swap['served'], swap['removal_only']), ([self.V2, self.V3], False))
+        # A version that was named before it was ever served stays away from it.
+        p = plan(before, [self.V3])
+        self.assertEqual((p['served'], plan(p['status'])['served']), ([self.V1, self.V2], [self.V2]))
+        # A recorded suspension counts at once, a cleared one only after its own deploy.
+        self.assertEqual(plan(before, [self.V1], hosted=[self.V1, self.V2], suspended=[self.V2])['served'], [])
+        held = plan(before, hosted=[self.V1, self.V2], suspended=[self.V1])['status']
+        p = plan(held, [self.V2], hosted=[self.V1, self.V2])
+        self.assertEqual((p['served'], p['status']['versions'][self.V1]), ([], held['versions'][self.V1]))
+        self.assertEqual(plan(p['status'], hosted=[self.V1, self.V2])['served'], [self.V1])
+        # A version withdrawn for a rights reason is never served again.
+        p = plan(before, [self.V2], withdrawn={self.V1: 'Withdrawn for a rights reason.'})
+        self.assertEqual((p['served'], p['status']['versions'][self.V1]['withdrawn']), ([], True))
 
     def test_a_version_that_only_the_site_still_serves_can_be_taken_down(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -805,7 +854,7 @@ class Decide(unittest.TestCase):
                 plan((None, None), new)
             self.assertEqual(waits, [1, 2, 4], 'an unreadable site is asked again first')
             # An urgent removal, and a recorded suspension, never wait for a consumer.
-            self.assertEqual(plan((None, None), old, suspend=[self.V2])['served'], [])
+            self.assertEqual(plan((None, None), old, suspend=[self.V2])['served'], [self.V1])
             held = Root(Path(tmp)/'c', None, hosted=[self.V2], suspended=[self.V1]).root
             p = hosting.plan(Api(releases=rows), live=both['status'], root=held, fetch=lambda u: (None, None),
                              sleep=waits.append)
@@ -880,6 +929,8 @@ class Check(unittest.TestCase):
         self.assertIn(self.base + '/r/v1/a.bin', wrong)
 
     def test_a_version_that_was_just_deployed_gets_its_time(self):
+        self.assertIs(inspect.signature(hosting.weekly).parameters['look'].default, hosting.check)
+        self.assertEqual(inspect.signature(hosting.check).parameters['window'].default, 15 * 60)
         # What the hosting check uses: right at once is one look, a late file is not wrong yet.
         want = {k: v for k, v in self.want().items() if v}
         body = Pages.files.pop('/r/v1/a.bin')
@@ -946,27 +997,44 @@ class Watch(unittest.TestCase):
                          watch.parse_time('2027-01-06T10:40:00Z'))
         self.assertEqual(asked[0], 'actions/artifacts?name=verdict&per_page=100')
 
-    def test_the_issue_waits_for_the_record_of_a_takedown(self):
-        down = self.verdict(**{'v0_1_0-rc_1': dict(hosted=False, unrecorded=True)})
-        issue = {'number': 3, 'title': watch.TITLE, 'created_at': '2027-01-06T00:00:00Z'}
-        self.assertEqual(watch.decide(down, issue, self.AT), ('none', []))
-        # A takedown by hand has no issue yet.
-        self.assertEqual(watch.decide(down, None, self.AT), ('open', []))
-        self.assertIn('Record it in release/suspended.json', watch.text(down, [], 'run'))
-        calls = []
-        watch.report(down, {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
-        self.assertEqual(calls, [])
-        # Another version that fails meanwhile is still told, and taken down.
-        both = {**down, 'v0.1.0-rc.2': dict(hosted=True, definite=['wrong bytes'], transient=[])}
-        self.assertEqual(watch.decide(both, issue, self.AT), ('comment', ['v0.1.0-rc.2']))
-        # Recorded: the issue closes.
-        self.assertEqual(watch.decide(self.verdict(), issue, self.AT), ('close', []))
+    def test_a_takedown_that_is_not_recorded_has_its_own_issue(self):
+        down = self.verdict(v0_1_0_rc_1=dict(hosted=False, unrecorded=True))
+        failure = {'number': 3, 'title': watch.TITLE, 'created_at': '2027-01-01T00:00:00Z'}
+        record = {'number': 4, 'title': watch.RECORD, 'created_at': '2027-01-01T00:00:00Z'}
+
+        def writes(verdict, *issues):
+            calls = []
+            watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: list(issues), write=lambda *a: calls.append(a))
+            return calls
+        # The failure issue closes as before.
+        calls = writes(down, failure)
+        self.assertEqual([c[:2] for c in calls], [('issues/3/comments', 'POST'), ('issues/3', 'PATCH'), ('issues', 'POST')])
+        self.assertEqual(calls[2][2]['title'], watch.RECORD)
+        self.assertIn('v0.1.0-rc.1', calls[2][2]['body'])
+        self.assertIn('Record it there by pull request', calls[2][2]['body'])
+        self.assertEqual(writes(down, record), [], 'it waits, without a comment each time')
+        # One short fault of the other version, days after the takedown, only opens the failure issue.
+        fault = {**down, 'v0.1.0-rc.2': dict(hosted=True, unrecorded=False, definite=[], transient=['503'])}
+        calls = writes(fault, record)
+        self.assertEqual([(c[0], c[2]['title']) for c in calls], [('issues', watch.TITLE)])
+        # So does a check that did not finish. It says nothing about the record.
+        lost = {'v0.1.0-rc.2': dict(hosted=True, definite=[], transient=['The check job did not finish'])}
+        self.assertEqual([(c[0], c[2]['title']) for c in writes(lost, record)], [('issues', watch.TITLE)])
+        silent = {v: {**r, 'unrecorded': None} for v, r in self.verdict().items()}
+        self.assertEqual(writes(silent, record), [], 'the site did not say')
+        # Recorded: closed.
+        self.assertEqual([c[:2] for c in writes(self.verdict(), record)], [('issues/4/comments', 'POST'), ('issues/4', 'PATCH')])
+        # Only the failure issue asks for a check each hour.
+        read = (lambda p: [record])
+        self.assertIsNone(watch.open_issue(read))
+        self.assertEqual(watch.open_issue(read, watch.RECORD), record)
 
     def verdict(self, **rows):
-        base = {'v0.1.0-rc.1': dict(hosted=True, definite=[], transient=[]),
-                'v0.0.9': dict(hosted=False, definite=[], transient=[])}
+        base = {'v0.1.0-rc.1': dict(hosted=True, unrecorded=False, definite=[], transient=[]),
+                'v0.0.9': dict(hosted=False, unrecorded=False, definite=[], transient=[])}
         for v, change in rows.items():
-            base[v.replace('_', '.')] = {**base[v.replace('_', '.')], **change}
+            v = v.replace('_rc', '-rc').replace('_', '.')
+            base[v] = {**base[v], **change}
         return base
 
     def test_decide(self):
@@ -979,13 +1047,93 @@ class Watch(unittest.TestCase):
         # Definite failure of a hosted version: suspend at once.
         wrong = {'v0.1.0-rc.1': dict(hosted=True, definite=['wrong bytes'], transient=[])}
         self.assertEqual(watch.decide({**ok, **wrong}, None, self.AT), ('open', ['v0.1.0-rc.1']))
-        # Transient: only after 24 hours since the issue opened.
+        # Transient: only after 24 hours of failed checks of this version.
         slow = {'v0.1.0-rc.1': dict(hosted=True, definite=[], transient=['503'])}
         self.assertEqual(watch.decide({**ok, **slow}, None, self.AT), ('open', []))
-        self.assertEqual(watch.decide({**ok, **slow}, {'created_at': '2027-01-05T11:00:00Z'}, self.AT),
-                         ('comment', []))
-        self.assertEqual(watch.decide({**ok, **slow}, {'created_at': '2027-01-05T10:00:00Z'}, self.AT),
+
+        def issue(text, checked='2027-01-06T09:23:00Z'):
+            text = text.replace('}', (', ' if ':' in text else '') + '"checked": "' + checked + '"}')
+            return {'created_at': '2026-12-01T00:00:00Z', 'body': 'Problems.\n\n<!-- failing since: ' + text + ' -->'}
+        self.assertEqual(watch.decide({**ok, **slow}, issue('{"v0.1.0-rc.1": "2027-01-05T10:23:01Z"}'), self.AT), ('comment', []))
+        self.assertEqual(watch.decide({**ok, **slow}, issue('{"v0.1.0-rc.1": "2027-01-05T10:23:00Z"}'), self.AT),
                          ('comment', ['v0.1.0-rc.1']))
+        # Twelve hours without a check: nobody knows what was in between.
+        long = '{"v0.1.0-rc.1": "2027-01-05T10:00:00Z"}'
+        self.assertEqual(watch.decide({**ok, **slow}, issue(long, '2027-01-05T22:23:00Z'), self.AT), ('comment', ['v0.1.0-rc.1']))
+        self.assertEqual(watch.decide({**ok, **slow}, issue(long, '2027-01-05T22:22:59Z'), self.AT), ('comment', []))
+        self.assertEqual(watch.decide({**ok, **slow}, {'body': '<!-- failing since: ' + long + ' -->'}, self.AT), ('comment', []))
+        # An old issue says nothing by itself, nor does the time of another version, nor a line that cannot be read.
+        for other in (issue('{"v0.0.9": "2026-12-01T00:00:00Z"}'), issue('{}'), issue('{'), issue('[]'), issue('{"v0.1.0-rc.1": 5}'),
+                      issue('{"v0.1.0-rc.1": "yesterday"}'), issue('{"v0.1.0-rc.1": "2026-12-01T00:00:00"}'),
+                      issue('{"v0.1.0-rc.1": "2027-02-01T00:00:00Z"}'), {'body': None}, {'body': 'No line.'}):
+            self.assertEqual(watch.decide({**ok, **slow, **gone}, other, self.AT), ('comment', []), other)
+
+    def test_a_check_that_did_not_learn_what_is_hosted_keeps_the_hours(self):
+        day = watch.datetime.timedelta(hours=24)
+        issue = {'body': watch.with_since('Problems.', {'v0.1.0-rc.1': self.AT - day}, self.AT)}
+        slow = dict(hosted=True, unrecorded=False, definite=[], transient=['503'])
+        lost = {v: dict(hosted=False, unrecorded=None, definite=[], transient=['status.json'])
+                for v in ('v0.1.0-rc.1', 'v0.1.0-rc.2')}
+        self.assertEqual(watch.failing_since(lost, issue, self.AT), {'v0.1.0-rc.1': self.AT - day}, 'kept, and none added')
+        self.assertEqual(watch.decide(lost, issue, self.AT), ('comment', []), 'it takes nothing down itself')
+        issue = {'body': watch.with_since(issue['body'], watch.failing_since(lost, issue, self.AT), self.AT)}
+        self.assertEqual(watch.decide({'v0.1.0-rc.1': slow}, issue, self.AT), ('comment', ['v0.1.0-rc.1']))
+        # The site says that the version is down: its hours end.
+        down = {'v0.1.0-rc.1': {**slow, 'hosted': False}}
+        self.assertEqual(watch.failing_since(down, issue, self.AT), {})
+
+    def test_the_hours_of_each_version_are_kept_in_the_issue(self):
+        issue, hour = None, watch.datetime.timedelta(hours=1)
+
+        def run(at, *failing):
+            nonlocal issue
+            rows = {v: dict(hosted=v != 'v0.0.9', unrecorded=False, definite=['gone'] if v == 'v0.0.9' else [],
+                            transient=['503'] if v != 'v0.0.9' else []) for v in failing}
+            calls = []
+
+            def write(path, method, fields):
+                nonlocal issue
+                calls.append(path)
+                if path == 'issues':
+                    issue = {'number': 3, 'title': fields['title'], 'body': fields['body']}
+                elif path == 'issues/3':
+                    issue = None if fields.get('state') == 'closed' else {**issue, **fields}
+            with mock.patch.object(watch, 'now', lambda: at):
+                return watch.report({**self.verdict(), **rows}, {'GITHUB_RUN_ID': '7'}, read=lambda p: [issue] if issue else [],
+                                    write=write)[1]
+        # The issue is open for days, for a version that is not hosted.
+        for n in range(48):
+            self.assertEqual(run(self.AT + n * hour, 'v0.0.9'), [])
+        later = self.AT + 48 * hour
+        self.assertEqual(run(later, 'v0.0.9', 'v0.1.0-rc.1'), [], 'one short fault')
+        self.assertEqual(run(later + hour, 'v0.0.9'), [])
+        # It counts anew after a check that passed, and by itself for each version.
+        for n in range(2, 26):
+            self.assertEqual(run(later + n * hour, 'v0.0.9', 'v0.1.0-rc.1', *(['v0.1.0-rc.2'] if n > 9 else [])), [], n)
+        self.assertEqual(run(later + 26 * hour, 'v0.0.9', 'v0.1.0-rc.1', 'v0.1.0-rc.2'), ['v0.1.0-rc.1'])
+        self.assertEqual(issue['body'].count('failing since'), 1)
+        self.assertIn('v0.0.9 (not hosted)', issue['body'], 'what was written first stays')
+        self.assertEqual(run(later + 27 * hour), [])
+        self.assertIsNone(issue, 'closed')
+
+    def test_a_version_that_keeps_failing_comes_down_with_the_gaps_that_github_leaves(self):
+        # Between the scheduled runs of runtime-linux, 21 to 23 December 2026. It has the same schedule.
+        seen = (6.4, 7.6, 7.8, 5.2, 4.4)
+        slow = {'v0.1.0-rc.1': dict(hosted=True, unrecorded=False, definite=[], transient=['503'])}
+
+        def down(gaps):
+            at, issue, hours = self.AT, None, 0
+            for gap in gaps:
+                if watch.decide(slow, issue, at)[1]:
+                    return hours
+                issue = {'body': watch.with_since('Problems.', watch.failing_since(slow, issue, at), at)}
+                at, hours = at + watch.datetime.timedelta(hours=gap), hours + gap
+        for first in range(5):
+            hours = down((seen[first:] + seen[:first]) * 3)
+            self.assertTrue(hours and 24 <= hours < 32, (first, hours))
+        self.assertGreaterEqual(watch.PAUSE, 1.5 * watch.datetime.timedelta(hours=max(seen)))
+        self.assertLess(watch.PAUSE, watch.TRANSIENT_LIMIT)
+        self.assertIsNone(down([13] * 20), 'after such pauses nobody knows')
 
     def test_report_writes(self):
         calls = []
@@ -993,15 +1141,80 @@ class Watch(unittest.TestCase):
         action, suspend = watch.report(verdict, {'GITHUB_RUN_ID': '5'}, read=lambda p: [],
                                        write=lambda *a: calls.append(a))
         self.assertEqual((action, suspend), ('open', ['v0.1.0-rc.1']))
-        self.assertEqual(calls[0][:2], ('issues', 'POST'))
-        self.assertIn('removal-only deploy of v0.1.0-rc.1', calls[0][2]['body'])
-        self.assertEqual(calls[1], ('actions/workflows/pages.yml/dispatches', 'POST',
-                                    {'ref': 'main', 'inputs': {'suspend': 'v0.1.0-rc.1'}}))
+        self.assertEqual(calls[0], ('actions/workflows/pages.yml/dispatches', 'POST',
+                                    {'ref': 'main', 'inputs': {'suspend': 'v0.1.0-rc.1'}}), 'first of all')
+        self.assertEqual(calls[1][:2], ('issues', 'POST'))
+        self.assertIn('Asked Pages for a removal-only deploy of v0.1.0-rc.1', calls[1][2]['body'])
         calls.clear()
         issue = {'number': 3, 'title': watch.TITLE, 'created_at': '2027-01-01T00:00:00Z'}
         verdict['v0.1.0-rc.1']['definite'] = []
         watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
         self.assertEqual([c[:2] for c in calls], [('issues/3/comments', 'POST'), ('issues/3', 'PATCH')])
+
+    def test_a_closed_issue_that_is_opened_again_starts_the_hours_again(self):
+        calls = []
+        issue = {'number': 3, 'title': watch.TITLE, 'body': watch.with_since('Problems.', {'v0.1.0-rc.1': self.AT}, self.AT)}
+        watch.report(self.verdict(), {'GITHUB_RUN_ID': '6'}, read=lambda p: [issue], write=lambda *a: calls.append(a))
+        self.assertEqual(calls[1], ('issues/3', 'PATCH', {'state': 'closed', 'state_reason': 'completed', 'body': 'Problems.'}))
+
+    def test_a_fault_with_the_record_does_not_stop_a_takedown(self):
+        calls = []
+        verdict = self.verdict(v0_1_0_rc_1=dict(definite=['wrong bytes']))
+        twice = [{'number': n, 'title': watch.RECORD} for n in (4, 5)]
+        with self.assertRaisesRegex(ValueError, 'More than one open issue called Record a suspension'):
+            watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: twice, write=lambda *a: calls.append(a))
+        self.assertEqual(calls[0][0], 'actions/workflows/pages.yml/dispatches')
+
+    def test_a_refused_write_does_not_stop_a_takedown_nor_the_report_of_it(self):
+        verdict = self.verdict(v0_1_0_rc_1=dict(definite=['wrong bytes']))
+        issue = {'number': 3, 'title': watch.TITLE, 'body': 'Problems.'}
+        for issues in ([], [issue]):
+            for refuse in ('actions/', 'issues'):
+                calls = []
+
+                def write(path, method, fields):
+                    calls.append((path, fields))
+                    if path.startswith(refuse):
+                        raise OSError('refused')
+                with self.assertRaisesRegex(OSError, 'refused'):
+                    watch.report(verdict, {'GITHUB_RUN_ID': '6'}, read=lambda p: issues, write=write)
+                self.assertEqual(calls[0][0], 'actions/workflows/pages.yml/dispatches')
+                if refuse == 'actions/':       # the issue says so
+                    self.assertEqual([c[0] for c in calls[1:]], ['issues/3', 'issues/3/comments'] if issues else ['issues'])
+                    self.assertIn('**Perhaps still served.** The request to take down v0.1.0-rc.1 failed.', calls[-1][1]['body'])
+                    self.assertNotIn('Asked Pages', calls[-1][1]['body'])
+
+
+class Workflows(unittest.TestCase):
+    """What hosting.py and watch.py need from the workflow files."""
+
+    def text(self, name):
+        return (common.ROOT/'.github'/'workflows'/name).read_text()
+
+    def test_a_takedown_names_its_versions_and_has_its_own_queue(self):
+        pages = self.text('pages.yml')
+        # takedowns() reads the versions from the names of the runs.
+        self.assertIn("\nrun-name: ${{ github.event_name == 'workflow_dispatch' && "
+                      "format('Take down {0}', inputs.suspend) || 'Pages' }}\n", pages)
+        self.assertIn('\n      group: pages-site-${{ github.event_name }}\n      cancel-in-progress: false\n', pages)
+        self.assertEqual(hosting.WORKFLOW, watch.PAGES)
+
+    def test_the_last_look_is_right_before_the_deploy(self):
+        pages = self.text('pages.yml')
+        deploy = pages[pages.index('\n  deploy:\n'):pages.index('\n  check:\n')]
+        self.assertRegex(deploy, r'hosting\.py look "\$RUNNER_TEMP/plan\.json"\n        env:\n(?:          .*\n)+'
+                                 r'      - id: deploy\n        uses: actions/deploy-pages@')
+        self.assertIn('\n    needs: [plan, site]\n', deploy)
+        self.assertNotIn('continue-on-error', pages)
+
+    def test_jobs_may_read_the_runs_and_results_they_look_at(self):
+        pages, weekly = self.text('pages.yml'), self.text('weekly.yml')
+        for text, start, end in ((pages, 'plan', 'site'), (pages, 'site', 'deploy'), (pages, 'deploy', 'check'),
+                                 (weekly, 'gate', 'check')):
+            job = text[text.index(f'\n  {start}:\n'):text.index(f'\n  {end}:\n')]
+            self.assertIn('\n      actions: read\n', job, start)
+            self.assertIn('\n      contents: read\n', job, start)
+        self.assertIn('\n          name: ' + watch.RESULT + '\n', weekly)
 
 
 if __name__ == '__main__':
