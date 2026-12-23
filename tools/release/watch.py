@@ -29,7 +29,6 @@ import re
 import sys
 
 import common
-from common import require
 import hosting
 import pipeline
 
@@ -58,11 +57,16 @@ def parse_time(value):
 
 
 def open_issue(read, title=TITLE):
-    """The open issue with this title that the check opened, or None."""
+    """The open issue with this title that the check opened, or None. Of two, the oldest.
+
+    A second one, for example one that somebody opened again, must not stop the check. It gets its
+    turn when the first is closed.
+    """
     rows = read('issues?state=open&creator=' + pipeline.BOT.replace('[bot]', '%5Bbot%5D') + '&per_page=100')
     found = [r for r in rows if r['title'] == title and 'pull_request' not in r]
-    require(len(found) <= 1, f'More than one open issue called {title}. Close all but the oldest.')
-    return found[0] if found else None
+    if len(found) > 1:
+        print(f'::warning::More than one open issue called {title}. Close all but the oldest.')
+    return min(found, key=lambda r: r['number'], default=None)
 
 
 def last_result(read):
@@ -175,7 +179,12 @@ def record_text(verdict, run_url):
 def report(verdict, env, read=None, write=None):
     read = read or (lambda p: pipeline.api(p))
     write = write or pipeline.api
-    issue = open_issue(read)
+    # Without the issue nobody knows how long a version has failed. A definite failure needs no such time.
+    issue = unread = None
+    try:
+        issue = open_issue(read)
+    except Exception as error:
+        unread = error
     at = now()
     action, suspend = decide(verdict, issue, at)
     since = failing_since(verdict, issue, at)
@@ -188,6 +197,9 @@ def report(verdict, env, read=None, write=None):
             write(f'actions/workflows/{PAGES}/dispatches', 'POST', dict(ref='main', inputs=dict(suspend=' '.join(suspend))))
         except Exception as error:
             failed = error
+    if unread:
+        # Perhaps there is an issue already, so do not open another.
+        raise failed or unread
     body = text(verdict, suspend, run_url, failed is not None)
     if action == 'open':
         write('issues', 'POST', dict(title=TITLE, body=with_since(body, since, at)))
