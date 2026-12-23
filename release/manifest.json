@@ -1,11 +1,1 @@
-{
-  "version": "v0.1.0-rc.2",
-  "title": "RISC-V Linux runtime v0.1.0-rc.2",
-  "notes": "notes/v0.1.0-rc.2.md",
-  "expect": {
-    "snapshot": {
-      "sha256": "6e953482ee17740e7d9794ee3abd99089c1e95bd441d49600fe51ddf228f96ad",
-      "size": 3219241
-    }
-  }
-}
+null

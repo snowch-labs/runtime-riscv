@@ -1,15 +1,11 @@
 # What is still open
 
-runtime-riscv v0.1.0-rc.1 is a prerelease. On 2026-12-22 the owner agreed to publish
-it with these lines open. Remove a line in the pull request that does it. What had to
+runtime-riscv v0.1.0-rc.1 and v0.1.0-rc.2 are prereleases. On 2026-12-22 the owner agreed
+to publish the first one with these lines open. Remove a line in the pull request that does it. What had to
 be done before the first prerelease is in this file's history.
 
 ## Before a course that uses it goes public
 
-- The shared rules must allow this runtime:
-  [pull request 69 of the shared repository](https://github.com/snowch-labs/course-and-lab-shared/pull/69).
-  It has the exception for a second emulator, GCC's objects, this runtime's own lists of
-  source files and build hosts, and the saved machine that is built again and compared.
 - Try it on real phones, Safari, Firefox and with a screen reader. The course measures how
   fast it starts on a phone.
 
