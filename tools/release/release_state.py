@@ -184,9 +184,16 @@ def check(root=ROOT):
     return m, serve, held
 
 
-if __name__ == '__main__':
-    m, serve, held = check()
+def main(root=ROOT):
+    """For pull requests. A deploy or takedown uses check() alone, so the rule here can never stop one."""
+    m, serve, held = check(root)
+    # Git keeps the old manifest without a conflict when a branch that set it back to null takes in main.
+    require(m is None or m['version'] not in serve,
+            f"hosted.json has {m and m['version']}, so it is released, but manifest.json still names it. Set manifest.json back to null.")
     print('manifest.json:', 'null, nothing to release' if m is None else m['version'])
     print('hosted.json:', ', '.join(serve) or 'no versions')
     print('suspended.json:', ', '.join(held) or 'no versions')
-    sys.exit(0)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
