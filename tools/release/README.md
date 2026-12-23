@@ -64,7 +64,8 @@ nothing to check, because every release builds every file from the source beside
    again without signing in. If a download is wrong, it removes the offline archive, never a source file.
 3. In a second pull request, add the version to `release/hosted.json` and set
    `release/manifest.json` back to `null`. After the merge, `pages.yml` checks every source file
-   again, and then serves the version. At most two versions are served.
+   again, and then serves the version. At most two versions are served. Between the two merges the
+   site says that the version is not hosted yet.
 
 When Ubuntu offers a newer compiler, step 2 stops with "Install the pinned versions". Then a new
 round is needed: new versions, the new compiler's source, a new machine and its review.
@@ -79,8 +80,13 @@ before you merge anything else.
 Pages can serve an old `status.json` for 10 to 15 minutes. So a deploy also reads which takedowns
 GitHub lists for the last 30 minutes, from the names of their runs. It looks at that, at the live site and at
 the head of `main` when it plans, after the build, and right before it goes live. **It stops, red, when `main`
-has moved on or when it would bring a version back.** That is meant: do not run it again. The run for the new
-head of `main` deploys. A run that takes a version down goes on when `main` moves, but an old one cannot be run again.
+has moved on or when it would bring a version back.** That is meant: do not run it again. A run that
+takes a version down goes on when `main` moves, unless a pull request changed meanwhile what else is served. Then it stops
+too: start a new one. An old one cannot be run again.
+
+A new head of `main` is deployed only after its `Checks` and `Release` runs pass. If one of them hangs or is red, a
+deploy that you need waits, and nothing tries again by itself: run that one again, or fix `main`. Taking a version down by
+hand works meanwhile.
 
 To bring a version back, take it out of `suspended.json` in a pull request, an hour or more after the takedown.
 

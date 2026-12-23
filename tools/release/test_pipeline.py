@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Ported from tools/release/test_pipeline.py of snowch-labs/runtime-linux (MIT), its pull request 16.
 """Tests for pipeline.py and hosting.py with a fake GitHub API, small fixtures and a local server."""
+import base64
 import contextlib
 import datetime
 import gzip
@@ -258,7 +259,7 @@ class Hub:
         self.commit = self.head = commit
         self.releases, self.tags, self.proven, self.changes = {}, {}, set(), []
         self.passed, self.repository, self.fail = 'success', pipeline.REPO, {}
-        self.takedowns = []
+        self.takedowns, self.main = [], {'hosted': [fx.VERSION], 'suspended': []}
 
     def api(self, path, method='GET', fields=None):
         if method != 'GET':
@@ -295,6 +296,10 @@ class Hub:
             return {'workflow_runs': [dict(head_sha=self.commit, head_branch='main', event='push', path=pipeline.CHECKS,
                                            status='completed', conclusion=self.passed,
                                            head_repository={'full_name': self.repository})]}
+        if path.startswith('contents/release/') and path.endswith('.json?ref=main'):
+            key = path.split('/')[-1].split('.')[0]
+            return {'type': 'file', 'encoding': 'base64',
+                    'content': base64.encodebytes(json.dumps({key: self.main[key]}).encode()).decode()}
         if path.startswith('actions/workflows/pages.yml/runs?event=workflow_dispatch&branch=main&'):
             return {'workflow_runs': self.takedowns}
         if path.startswith('git/matching-refs/tags/'):
@@ -562,6 +567,15 @@ class Publish(Temp):
             with self.assertRaisesRegex(ValueError, 'main has moved on'):
                 site(**again)
         site(event='workflow_dispatch')                 # main may move while a takedown runs
+        # But not when a pull request changed meanwhile what else is to be served.
+        for change in ({'suspended': [fx.VERSION]}, {'hosted': [fx.VERSION, 'v0.1.0-rc.2']}, {'hosted': []}):
+            self.hub.main = {'hosted': [fx.VERSION], 'suspended': [], **change}
+            with self.assertRaisesRegex(ValueError, 'main changed since this takedown was planned: v0.1.0-rc.[12]. '):
+                site(event='workflow_dispatch')
+        self.hub.main = {'hosted': [fx.VERSION], 'suspended': []}
+        # Its own version is out, also when GitHub's list does not show this run yet.
+        state = Root(self.tmp/'state', None, hosted=[fx.VERSION]).root
+        site(event='workflow_dispatch', **hosting.plan(self.hub.api, [fx.VERSION], live, state))
         e, state = env(GITHUB_SHA=fx.COMMIT), Root(self.tmp/'state', None, hosted=[fx.VERSION]).root
         with self.assertRaisesRegex(ValueError, 'main has moved on'):
             hosting.planned(e, self.hub.api, (), lambda: live, state)
@@ -623,6 +637,28 @@ class Decide(unittest.TestCase):
                                       'reason': hosting.SUSPENDED,
                                       'notice': 'Withdrawn for a rights reason.'})
 
+    def test_a_version_that_is_not_hosted_yet(self):
+        def row(v, hosted, published, live=None, **more):
+            return hosting.decide(hosted, [], {}, {p: '1' * 64 for p in published}, live, **more)[1]['versions'][v]
+        waiting = {'state': 'retired', 'superseded': False, 'pending': True, 'reason': hosting.WAITING}
+        old = {'state': 'retired', 'superseded': True, 'reason': hosting.RETIRED}
+        def site(v, r):
+            return {'versions': {v: r}}
+        V1, V2, V3 = self.V1, self.V2, self.V3
+        # The first release, and a newer one beside a hosted one. The next deploy says the same.
+        self.assertEqual(row(V1, [], [V1]), waiting)
+        self.assertEqual(row(V2, [V1], [V1, V2]), waiting)
+        self.assertEqual(row(V2, [V1], [V1, V2], site(V2, waiting)), waiting)
+        self.assertEqual(row(V2, [V2], [V1, V2], site(V2, waiting))['state'], 'hosted')
+        # Passed over: a newer one is hosted.
+        self.assertEqual(row(V2, [V3], [V2, V3], site(V2, waiting)), old)
+        # It was on the site before, also when no newer one is hosted.
+        for before in ({'state': 'hosted'}, old, {'state': 'suspended', 'recorded': True}):
+            self.assertEqual(row(V2, [V1], [V1, V2], site(V2, before)), old)
+        # A recorded reason goes first.
+        self.assertEqual(row(V1, [], [V1], reasons={V1: {'reason': 'It has a fault.'}}),
+                         {'state': 'retired', 'superseded': False, 'reason': 'It has a fault.'})
+
     def test_removal_only_suspension_and_its_record(self):
         versions = {self.V1: '1' * 64}
         served, status = hosting.decide([self.V1], [], {}, versions, suspend=[self.V1])
@@ -649,6 +685,32 @@ class Decide(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, 'Taken down since this deploy was planned: v0.1.0-rc.1'):
             hosting.still_right(p, {'versions': {self.V1: {'state': 'hosted'}}}, {self.V1, self.V3})
+
+    def test_a_takedown_undoes_nothing_that_main_changed_meanwhile(self):
+        served = {'served': [self.V2]}                                      # the takedown of V1 leaves V2
+        hosting.takedown_fits(served, {self.V1, self.V2}, {self.V1})
+        hosting.takedown_fits(served, {self.V2}, {self.V1})                 # its record is merged already
+        with self.assertRaisesRegex(ValueError, 'planned: v0.1.0-rc.2. '):
+            hosting.takedown_fits(served, {self.V1}, {self.V1})             # V2 suspended meanwhile
+        with self.assertRaisesRegex(ValueError, 'planned: v0.1.0. '):
+            hosting.takedown_fits(served, {self.V2, self.V3}, {self.V1})    # V3 hosted meanwhile
+
+    def test_a_version_that_only_the_site_still_serves_can_be_taken_down(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Root(tmp, None, hosted=[self.V2]).root
+            api = Api(releases=[{'tag_name': 'runtime-riscv-' + v, 'draft': False,
+                                 'assets': [{'name': 'inventory.json', 'digest': 'sha256:' + '1' * 64}]}
+                                for v in (self.V1, self.V2)])
+            live = {'versions': {self.V1: {'state': 'hosted'}, self.V2: {'state': 'hosted'}}}
+            p = hosting.plan(api, [self.V1], live, root)
+            self.assertEqual((p['served'], p['removed']), ([self.V2], [self.V1]))
+            self.assertEqual(p['status']['versions'][self.V1]['state'], 'suspended')
+            # The next plan keeps it, while the site can still show the old state.
+            p = hosting.plan(api, [self.V2], live, root, down={self.V1})
+            self.assertEqual((p['served'], p['status']['versions'][self.V1]['state']), ([], 'suspended'))
+            live['versions'][self.V1]['state'] = 'retired'
+            with self.assertRaisesRegex(ValueError, 'not hosted'):
+                hosting.plan(api, [self.V1], live, root)
 
     def test_what_the_runs_say_was_taken_down(self):
         def found(*rows):
@@ -754,7 +816,9 @@ class Decide(unittest.TestCase):
         page = hosting.index_page(status)
         self.assertIn('href="v0.1.0-rc.1/index.html"', page)
         self.assertIn('Use trusted code only', page)
-        self.assertIn('v0.1.0-rc.2: retired', page)
+        self.assertIn('v0.1.0-rc.2: not hosted yet<', page)
+        _, status = hosting.decide([self.V2], [], {}, {self.V1: '1' * 64, self.V2: '2' * 64})
+        self.assertIn('v0.1.0-rc.1: retired<', hosting.index_page(status))
 
 
 class Pages(http.server.BaseHTTPRequestHandler):

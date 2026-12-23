@@ -45,6 +45,24 @@ test('every source file belongs to a component, with its licence texts', () => {
     for (const text of s.licences) assert.ok(notices.includes('licences/' + text), `${s.file}: ${text}`);
   }
 });
+test('the kernel settings in the source do not depend on the build machine', () => {
+  const temp = fs.mkdtempSync(os.tmpdir() + '/settings-');
+  const get = lines => {
+    fs.writeFileSync(temp + '/config', lines.join('\n') + '\n');
+    return execFileSync('bash', [fileURLToPath(at('runtime/tools/kernel-settings.sh')), temp + '/config'], {stdio: 'pipe'}).toString();
+  };
+  try {
+    // What differed between two machines on 2026-12-22, and pahole.
+    const one = get(['CONFIG_LD_VERSION=24200', 'CONFIG_RUSTC_VERSION=110001', 'CONFIG_RUSTC_LLVM_VERSION=230105',
+      'CONFIG_RUSTC_HAS_SUSPICIOUS_RUNTIME_SYMBOL_DEFINITIONS=y', 'CONFIG_PAHOLE_VERSION=0', 'CONFIG_RISCV=y', '# CONFIG_WERROR is not set']);
+    const two = get(['CONFIG_LD_VERSION=24200', 'CONFIG_RUSTC_VERSION=109700', 'CONFIG_RUSTC_LLVM_VERSION=220106', 'CONFIG_CC_CAN_LINK=y',
+      'CONFIG_RUST_IS_AVAILABLE=y', 'CONFIG_PAHOLE_VERSION=131', 'CONFIG_PAHOLE_HAS_SPLIT_BTF=y', 'CONFIG_RISCV=y', '# CONFIG_WERROR is not set']);
+    assert.equal(one, two);
+    assert.deepEqual(one.split('\n').slice(1), ['CONFIG_LD_VERSION=24200', 'CONFIG_RISCV=y', '# CONFIG_WERROR is not set', '']);
+    for (const used of ['CONFIG_RUST=y', 'CONFIG_DEBUG_INFO_BTF=y']) assert.throws(() => get(['CONFIG_RISCV=y', used]), /belong in the source/);
+    assert.throws(() => get(['CONFIG_X86=y']), /not the settings/);
+  } finally { fs.rmSync(temp, {recursive: true}); }
+});
 test('a broken download does not stay, and a wrong file is fetched again', () => {
   const temp = fs.mkdtempSync(os.tmpdir() + '/fetch-');
   try {
@@ -155,6 +173,8 @@ test('a job of a workflow runs only when it may', () => {
     }
     assert.deepEqual(found, wanted, file);
   }
+  for (const file of ['checks.yml', 'release.yml'])
+    assert.match(fs.readFileSync(at('.github/workflows/' + file), 'utf8'), /- name: Install the compilers.*\n        timeout-minutes: 10\n/, file);
   const release = fs.readFileSync(at('.github/workflows/release.yml'), 'utf8'), pages = fs.readFileSync(at('.github/workflows/pages.yml'), 'utf8');
   // Checked, then attested, then public.
   const order = ['pipeline.py stage', 'actions/attest-build-provenance@', 'pipeline.py publish'].map(step => release.indexOf(step));
