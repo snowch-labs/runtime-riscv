@@ -183,7 +183,7 @@ export class Engine {
     const at = typeof address === 'bigint' ? Number(address) : address;
     if (!Number.isSafeInteger(at) && typeof address !== 'bigint' || at < 0) throw Error('address must be a whole number, 0 or more.');
     if (!(Number.isInteger(length) && length > 0 && length <= MAX_READ)) throw Error(`length must be from 1 to ${MAX_READ}.`);
-    return {address, bytes: this.vm.paused && !this.session ? this.peek(at, length) : null};
+    return {address, bytes: this.built && this.vm.paused && !this.session ? this.peek(at, length) : null};
   }
   peek(at, length) {
     const {vm} = this, end = at + length, bytes = new Uint8Array(length);
@@ -433,7 +433,14 @@ export class Engine {
   async trials({trials, limit, maxSteps = 300000, memory}) {
     this.needsProgram();
     const results = [], wanted = asked(memory);
-    return this.work(() => this.doTrials(results, trials, usable(limit, 3000), maxSteps, wanted),
+    return this.work(async () => {
+      try { return await this.doTrials(results, trials, usable(limit, 3000), maxSteps, wanted); }
+      catch (error) {
+        // A trial that cannot be done leaves no program behind: the next step begins the learner's own.
+        if (!(error instanceof Stopped)) try { await this.vm.abandon(); } catch { await this.recover(); }
+        throw error;
+      }
+    },
       () => [...results, {regs: null, changed: 0, steps: 0, out: this.output(), end: {stopped: true}, ...nothing(wanted)}]);
   }
   // Not done, and not counted, when the label is not there or has not so much room, or when the program may not change it.
@@ -516,7 +523,7 @@ export function messages(text) {
 export function layout(text, source) {
   const parts = [...text.matchAll(/^ *\d+ (\S+) +([0-9a-f]+) +([0-9a-f]+) .*\n +(.*\bALLOC\b.*)$/gm)].filter(([, , , , kind]) => !kind.includes('THREAD_LOCAL'))      // that is only a pattern, and has no address
     .map(([, name, size, address, kind]) => ({name, address: parseInt(address, 16), size: parseInt(size, 16), fixed: kind.includes('READONLY')}));
-  const labels = [], own = new Set(source.match(/[\w.$]+(?=\s*:)/g));
+  const labels = [], own = new Set([...source.matchAll(/([\w.$]+)\s*(:?)/g)].filter(found => found[2]).map(found => found[1]));
   for (const [, address, kind, section, name] of text.matchAll(/^([0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)) {
     const part = parts.find(part => part.name === section);
     // The linker adds names of its own. A learner may use one of them, as "end:".

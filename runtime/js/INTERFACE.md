@@ -249,17 +249,23 @@ Look for `memory` in `features` first. v0.1.0-rc.1 does not have it.
 - `size` is the number of bytes up to the next higher address that has a label, or up to the end of
   the section. So `numbers: .dword 7, 5, 12, 9` has 32. Two labels at one address have the same
   size. Room that `.align` leaves after a label counts too.
-- Names from `.equ` are not there, nor labels that start with `.L` or are only a digit, nor the linker's own names.
+- A name that `.equ` sets to a number is not there, but one that it sets to an address is a
+  label too: `.equ second, numbers + 8` makes the `size` of `numbers` 8.
+- Labels that start with `.L` or are only a digit are not there, nor the linker's own names. Nor are
+  names in quotation marks with a space in them: their bytes count for the label before.
 
 `read` gives `length` bytes from `address`, a number or a BigInt, so a register works as it is.
 
 - `bytes` is a `Uint8Array`. It is shorter than `length` when the program has no memory after it,
   and empty when it has none at `address`. A part of the stack that the program did not use
   yet can be missing too. The labels' memory is there from the first step on.
-- `bytes` is `null` when no program is paused: before the first step, after the program
-  ended, while a step waits for a line, and after `open` or `run`. That is no error. Keep
+- `bytes` is `null` when no program is paused: before the first step, after the program ended,
+  while a step waits for a line, after `open`, `run` or a trial, also one that was refused, and after a
+  build that failed. That is no error. Keep
   what the page showed last.
-- The program does not notice a read, also not one at a wrong address.
+- The program does not notice a read, also not one at a wrong address. There is one exception: when a
+  program took a page of its own `.data` or `.bss` away (`munmap`, or `mprotect` without access), a
+  read there, or `memory` in `run` and `trials`, ends it with signal 11. The next request works again.
 
 `memory` in `run` and `trials` is a list of at most 16 `{label, length}`. The reply then has a
 list `memory` in the same order: `{address, bytes}`, as they were when the program asked to

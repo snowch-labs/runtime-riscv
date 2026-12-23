@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {Engine} from '../runtime/js/engine.mjs';
+import {Engine, layout} from '../runtime/js/engine.mjs';
 import {open} from './machine.mjs';
 import {REQUESTS} from '../runtime/js/worker.mjs';
 import {sourceText} from '../runtime/tools/site.mjs';
@@ -535,6 +535,39 @@ test('build gives the labels, their sizes and their sections, and only the progr
   // Neighbours, and memory of a thread, which has no address of its own.
   assert.deepEqual(names(await build('.data\na: .byte 1\nb: .byte 2, 3\nc: .byte 4\n.section .tbss,"awT",@nobits\nt: .zero 64\n.text\n.globl _start\n_start: nop\n')),
     [['_start', 4, '.text'], ['a', 1, '.data'], ['b', 2, '.data'], ['c', 1, '.data']]);
+});
+test('a name that is set to an address is a label too, and one set to a number is not', async () => {
+  const built = await build('.data\nnumbers: .dword 7, 5, 12, 9\n.equ second, numbers + 8\n.equ size, . - numbers\n.text\n.globl _start\n_start: nop\n');
+  assert.deepEqual(built.labels.slice(1).map(({name, size}) => [name, size]), [['numbers', 8], ['second', 24]]);
+});
+test('a long run of letters does not hold up a build', () => {
+  const begin = performance.now();
+  for (const text of ['a'.repeat(47000), 'a '.repeat(23000), 'a' + ' '.repeat(47000)]) layout('', text);
+  assert.ok(performance.now() - begin < 300, String(performance.now() - begin));
+  // The names that the learner used, also when the linker has them too.
+  const row = name => '0000000000010000 g       .data\t0000000000000000 ' + name + '\n', part = '  0 .data 00000008  0000000000010000  0000000000010000  00000000  2**0\n                  CONTENTS, ALLOC, LOAD, DATA\n';
+  const names = source => layout(part + ['_end', '_edata', 'mine'].map(row).join(''), source).labels.map(({name}) => name);
+  assert.deepEqual([names(''), names('_end: nop'), names('x:_end :\n my_edata: _edata')], [['mine'], ['_end', 'mine'], ['_end', 'mine']]);
+});
+test('after a refused request there is nothing left of its program, nor of the one before', async () => {
+  for (const trial of [{set: [{label: 'numbers', offset: -1, bytes: [1]}]}, {changes: [{register: 'q9', from: 1, to: 2}]}]) {
+    const built = await build(LIST), first = await machine.step();
+    await assert.rejects(machine.trials({trials: [{start: 5, address: 0x200000, ...trial}]}), /offset must be|There is no register/);
+    assert.equal(memory(at(built, 'numbers'), 8), null);
+    const {pc, regs, steps} = await machine.step();
+    assert.deepEqual([pc, regs, steps], [first.pc, first.regs, 1], 'the next step begins the learner\'s own program');
+  }
+  const built = await build(LIST);
+  await machine.step();
+  assert.equal((await machine.build({source: '#'.repeat(50000)})).stage, 'size');
+  assert.equal(memory(at(built, 'numbers'), 8), null, 'a source that is too long');
+});
+test('a page that the program took away ends the program when it is read, and the next request works', async () => {
+  const built = await build('.data\n.align 12\npage: .dword 7\n.zero 4088\n.text\n.globl _start\n_start:\nla a0, page\nli a1, 4096\nli a7, 215\necall\nli a7, 93\necall\n');
+  assert.deepEqual((await machine.run()).end, {status: 0});
+  assert.deepEqual((await machine.run({memory: [{label: 'page', length: 8}]})).end, {signal: 11}, 'INTERFACE.md says so');
+  assert.deepEqual((await machine.run()).end, {status: 0});
+  assert.equal(at(built, 'page') % 4096, 0);
 });
 test('reads the memory of a paused program, from the first step on', async () => {
   const built = await build(LIST), numbers = at(built, 'numbers');
