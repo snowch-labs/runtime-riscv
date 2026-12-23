@@ -2,7 +2,8 @@
 # Ported from tools/release/watch.py of snowch-labs/runtime-linux (MIT), its pull request 16.
 """Act on the weekly hosting check (contract sections 4 and 6).
 
-The check runs weekly. While its issue is open, it runs hourly. On a
+The check runs weekly. While its issue is open, it runs as often as GitHub
+starts it: asked for each hour, seen every 4 to 8 hours. On a
 definite failure of a hosted version, it asks Pages for a removal-only
 deploy at once. On transient failures of a hosted version that last 24
 hours, it does the same. The hours count for each version by itself, from the
@@ -17,7 +18,7 @@ A second issue asks for the pull request that records a suspension. It is open
 while the site shows one that is not recorded.
 
 Commands:
-  gate     decide whether this hourly run checks: on dispatch, while the issue is open, or when no check
+  gate     decide whether this run checks: on dispatch, while the issue is open, or when no check
            has given a result since the last weekly time
   report VERDICT  open, update or close the issue, and dispatch the removal-only deploy when needed
 """
@@ -39,8 +40,10 @@ RECORD = 'Record a suspension'
 WEEKDAY, HOUR = 2, 10
 RESULT = 'verdict'  # the artifact of a check that gave a result
 TRANSIENT_LIMIT = datetime.timedelta(hours=24)
-# While the issue is open a check is due each hour. After a longer pause nobody knows what was in between.
-PAUSE = datetime.timedelta(hours=6)
+# After a longer pause than this between two checks, nobody knows what was in between. weekly.yml asks for
+# a run each hour, but GitHub leaves most of them out: the gaps seen are 4 to 8 hours. So it must be well
+# above those, or a version that keeps failing never comes down, and below TRANSIENT_LIMIT.
+PAUSE = datetime.timedelta(hours=12)
 PAGES = 'pages.yml'
 LIMIT = 60000
 SINCE = re.compile(r'\n*<!-- failing since: (.*) -->\s*\Z')
@@ -141,7 +144,7 @@ def decide_record(verdict, issue):
     return 'open' if left else 'close'
 
 
-def text(verdict, suspend, run_url):
+def text(verdict, suspend, run_url, failed=False):
     lines = [f'The hosting check in {run_url} found problems.', '']
     for v, r in failing(verdict).items():
         lines.append(f"### {v} ({'hosted' if r['hosted'] else 'not hosted'})")
@@ -151,11 +154,14 @@ def text(verdict, suspend, run_url):
         if extra > 0:
             lines.append(f'- {extra} more in the run log')
         lines.append('')
-    if suspend:
+    if suspend and failed:
+        lines.append('**Perhaps still served.** The request to take down ' + ', '.join(suspend) + ' failed. The next '
+                     'check asks again. To do it now, run the workflow Pages by hand with these versions.')
+    elif suspend:
         lines.append('Asked Pages for a removal-only deploy of ' + ', '.join(suspend) + '. Source files stay on '
                      'their releases. Record the suspension in release/suspended.json by pull request.')
     lines.append('Follow the incident procedure in the licence compliance document. '
-                 'The check runs hourly while this issue is open.')
+                 'The check runs every few hours while this issue is open.')
     body = '\n'.join(lines)
     return body if len(body) <= LIMIT else body[:LIMIT] + '\n\n(cut short)'
 
@@ -174,20 +180,28 @@ def report(verdict, env, read=None, write=None):
     action, suspend = decide(verdict, issue, at)
     since = failing_since(verdict, issue, at)
     run_url = f"https://github.com/{pipeline.REPO}/actions/runs/{env['GITHUB_RUN_ID']}"
+    # The takedown comes first: nothing below may stop or delay it. When asking fails, the issue must
+    # still say what is wrong, and then the run fails.
+    failed = None
+    if suspend:
+        try:
+            write(f'actions/workflows/{PAGES}/dispatches', 'POST', dict(ref='main', inputs=dict(suspend=' '.join(suspend))))
+        except Exception as error:
+            failed = error
+    body = text(verdict, suspend, run_url, failed is not None)
     if action == 'open':
-        write('issues', 'POST', dict(title=TITLE, body=with_since(text(verdict, suspend, run_url), since, at)))
+        write('issues', 'POST', dict(title=TITLE, body=with_since(body, since, at)))
     elif action == 'comment':
         write(f"issues/{issue['number']}", 'PATCH', dict(body=with_since(issue.get('body') or '', since, at)))
-        write(f"issues/{issue['number']}/comments", 'POST', dict(body=text(verdict, suspend, run_url)))
+        write(f"issues/{issue['number']}/comments", 'POST', dict(body=body))
     elif action == 'close':
         write(f"issues/{issue['number']}/comments", 'POST',
               dict(body=f'The hosting check in {run_url} passed. Closing. The weekly schedule resumes.'))
         # Without the hidden line: somebody may open the issue again by hand.
         write(f"issues/{issue['number']}", 'PATCH', dict(state='closed', state_reason='completed',
                                                          body=SINCE.sub('', issue.get('body') or '')))
-    if suspend:
-        write(f'actions/workflows/{PAGES}/dispatches', 'POST', dict(ref='main', inputs=dict(suspend=' '.join(suspend))))
-    # The takedown comes first: nothing below may stop it.
+    if failed:
+        raise failed
     issue = open_issue(read, RECORD)
     record = decide_record(verdict, issue)
     if record == 'open':
