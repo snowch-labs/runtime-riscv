@@ -649,7 +649,112 @@ test('run and trials give the memory at the exit', async () => {
   assert.deepEqual((await machine.trials({trials: [{}], maxSteps: 20, memory: wanted}))[0].memory, [null, null]);
   for (const name of ['run', 'trials']) {
     const cut = machine[name]({trials: [{}], memory: wanted});
-    setTimeout(() => machine.stop(), 60);
+    const timer = setTimeout(() => machine.stop(), 60);
     assert.deepEqual([await cut].flat()[0].memory, [null, null], name);
+    clearTimeout(timer);      // or it may stop the next test's request
   }
+});
+
+// Several files: each one assembled, then joined. Messages, code and states name the file.
+const MAIN = '.globl _start\n_start:\n  la a0, value\n  ld a0, 0(a0)\n  call twice\n  li a7, 93\n  ecall\n.data\nvalue: .dword 21\n';
+const TWICE = '.globl twice\ntwice:\n  add a0, a0, a0\n  ret\n';
+const files = (...list) => list.map(([name, text]) => ({name, text}));
+test('build joins several files, and code and labels name each file', async () => {
+  const built = await machine.build({files: files(['main.s', MAIN], ['twice.s', TWICE])});
+  assert.ok(built.ok, built.stage + built.out);
+  assert.deepEqual([...new Set(built.code.map(({file}) => file))], ['main.s', 'twice.s']);
+  assert.deepEqual(built.code.filter(({file}) => file === 'twice.s').map(({line, text}) => [line, text]), [[3, 'add a0,a0,a0'], [4, 'jalr zero,0(ra)']]);
+  assert.deepEqual(built.labels.map(({name}) => name), ['_start', 'twice', 'value']);
+  assert.equal('objects' in built, false);
+  const done = await machine.run();
+  assert.deepEqual([done.end, done.regs[10], done.line, done.file], [{status: 42}, 42n, 0, null]);
+  await machine.step({restart: true});
+  let state;
+  do state = await machine.step({}); while (state.file !== 'twice.s');
+  assert.deepEqual([state.ran, state.ranFile, state.line, state.file], [5, 'main.s', 3, 'twice.s']);
+  // With source alone nothing names a file, as before.
+  const one = await build(wrap('li t0, 3'));
+  assert.equal(one.code.some(row => 'file' in row), false);
+  const step = await machine.step({restart: true});
+  assert.equal('file' in step || 'ranFile' in step, false);
+});
+test('a missing name, two names alike and errors in two files are named with their file and line', async () => {
+  const missing = await machine.build({files: files(['main.s', MAIN])});
+  assert.deepEqual([missing.ok, missing.stage, missing.messages], [false, 'link', [{line: 5, file: 'main.s', kind: 'error', text: "undefined reference to `twice'"}]]);
+  const twice = await machine.build({files: files(['main.s', MAIN], ['twice.s', TWICE], ['again.s', TWICE])});
+  assert.deepEqual([twice.stage, twice.messages.map(({file, line}) => [file, line])], ['link', [['again.s', 3]]]);
+  assert.match(twice.messages[0].text, /multiple definition of `twice'; twice\.o:.*twice\.s:3: first defined here/);
+  const wrong = await machine.build({files: files(['main.s', MAIN.replace('ecall', 'ecal')], ['twice.s', TWICE.replace('ret', 'rett')])});
+  assert.deepEqual([wrong.stage, wrong.messages.map(({file, line, kind}) => [file, line, kind])], ['assemble', [['main.s', 7, 'error'], ['twice.s', 4, 'error']]]);
+  // The old form keeps its messages without a file.
+  assert.deepEqual((await machine.build({source: MAIN})).messages, [{line: 5, kind: 'error', text: "undefined reference to `twice'"}]);
+});
+test('a linker script places the parts, and its faults are named', async () => {
+  const script = 'SECTIONS {\n  . = 0x200000;\n  .text : { *(.text) }\n  . = 0x300000;\n  .data : { *(.data) }\n}\n';
+  const built = await machine.build({files: files(['main.s', MAIN], ['twice.s', TWICE], ['place.ld', script])});
+  assert.ok(built.ok, built.out);
+  assert.deepEqual([built.code[0].address, built.labels.find(({name}) => name === 'value').address], [0x200000, 0x300000]);
+  assert.deepEqual((await machine.run()).end, {status: 42});
+  const bad = await machine.build({files: files(['main.s', MAIN], ['twice.s', TWICE], ['place.ld', 'SECTIONS {\n  .text : { *(.text) \n  oops\n}\n'])});
+  assert.deepEqual([bad.stage, bad.messages.map(({file, kind}) => [file, kind])], ['link', [['place.ld', 'error']]]);
+});
+test('inspect lists the parts, names and relocations of each file, and the segments of the program', async () => {
+  const built = await machine.build({files: files(['main.s', MAIN], ['twice.s', TWICE]), inspect: true});
+  assert.deepEqual(built.objects.map(({name, type}) => [name, type]), [['main.o', 'relocatable'], ['twice.o', 'relocatable']]);
+  const [main] = built.objects;
+  assert.deepEqual(main.parts.map(({name, size}) => [name, size]), [['.text', 28], ['.data', 8], ['.bss', 0]]);
+  assert.deepEqual(main.names.map(({name, section, global}) => [name, section, global]), [['value', '.data', false], ['_start', '.text', true], ['twice', '*UND*', true]]);
+  assert.deepEqual(main.relocations.map(({section, offset, type, name}) => [section, offset, type, name]),
+    [['.text', 0, 'R_RISCV_PCREL_HI20', 'value'], ['.text', 4, 'R_RISCV_PCREL_LO12_I', '.L0'], ['.text', 12, 'R_RISCV_CALL_PLT', 'twice']]);
+  assert.deepEqual(main.segments, []);
+  const {program} = built;
+  assert.deepEqual([program.name, program.type, program.entry, program.relocations], ['program', 'executable', built.code[0].address, []]);
+  assert.deepEqual(program.segments.filter(({type}) => type === 'LOAD').map(({flags}) => flags), ['rx', 'rw']);
+  assert.ok(program.names.some(({name, section}) => name === 'twice' && section === '.text'));
+});
+test('files are checked before anything runs', async () => {
+  const bad = [{files: []}, {files: files(['main.c', MAIN])}, {files: files(['../x.s', MAIN])}, {files: files(['a.s', MAIN], ['a.s', TWICE])},
+    {files: files(['a.ld', 'x'])}, {files: files(['a.s', MAIN], ['a.ld', ''], ['b.ld', ''])}, {source: MAIN, files: files(['a.s', MAIN])}, {files: [{name: 'a.s'}]}, {}];
+  for (const request of bad) await assert.rejects(machine.build(request), Error, JSON.stringify(request));
+  const big = await machine.build({files: files(['a.s', 'x'.repeat(30000)], ['b.s', 'y'.repeat(30000)])});
+  assert.deepEqual([big.ok, big.stage], [false, 'size']);
+});
+test('a state has the floating point registers, also at the exit', async () => {
+  await build(wrap('li t0, 3', 'fcvt.d.l ft0, t0', 'fdiv.d ft1, ft0, ft0', 'li t1, 0', 'fcvt.d.l ft2, t1', 'fdiv.d ft3, ft0, ft2'));
+  let state = await machine.step({restart: true});
+  assert.deepEqual([state.fregs.length, state.fregs[0], state.fflags], [32, 0n, 0]);
+  for (let n = 0; n < 6; n++) state = await machine.step({});
+  const double = n => { const view = new DataView(new ArrayBuffer(8)); view.setBigUint64(0, n); return view.getFloat64(0); };
+  assert.deepEqual([double(state.fregs[0]), double(state.fregs[1]), double(state.fregs[3]), state.fflags], [3, 1, Infinity, 8]);
+  const done = await machine.run();
+  assert.deepEqual([double(done.fregs[3]), done.fflags], [Infinity, 8]);
+});
+test('after review: a refused list, a crash, a script that Linux cannot load, a moved trial and other faults of ld', async () => {
+  const two = files(['main.s', MAIN], ['twice.s', TWICE]);
+  assert.ok((await machine.build({files: two})).ok);
+  await assert.rejects(machine.build({files: files(['-x.s', MAIN])}), /not such a name/);
+  await assert.rejects(machine.run(), /Build a program first/, 'a refused list clears the program');
+  const crash = await machine.build({files: files(['main.s', MAIN], ['twice.s', TWICE.replace('add a0, a0, a0', 'ld a0, 0(zero)')])});
+  assert.ok(crash.ok, crash.out);
+  assert.deepEqual((await machine.run()).crash, {line: 3, file: 'twice.s', past: false, address: BigInt(crash.code.find(({file}) => file === 'twice.s').address)});
+  const low = await machine.build({files: [...two, {name: 'place.ld', text: 'SECTIONS {\n  . = 0;\n  .text : { *(.text) }\n}\n'}]});
+  assert.deepEqual([low.ok, low.stage, low.messages.map(({file, line}) => [file, line])], [false, 'link', [['place.ld', 0]]]);
+  assert.match(low.messages[0].text, /^section \.text is at 0x0: a program must lie from 0x10000/);
+  const overlap = await machine.build({files: [...two, {name: 'place.ld', text: 'SECTIONS {\n  .text 0x20000 : { *(.text) }\n  .data 0x20004 : { *(.data) }\n}\n'}]});
+  assert.equal(overlap.stage, 'link');
+  assert.ok(overlap.messages.length > 0 && overlap.messages.every(({file, line}) => file === null && line === 0), JSON.stringify(overlap.messages));
+  assert.ok((await machine.build({files: two})).ok);
+  const [moved] = await machine.trials({trials: [{address: 0x200000}]});
+  assert.deepEqual([moved.end, moved.entry >= 0x200000], [{status: 42}, true]);
+  assert.ok((await machine.build({files: [...two, {name: 'place.ld', text: 'SECTIONS {\n  . = 0x200000;\n  .text : { *(.text) }\n  .data : { *(.data) }\n}\n'}]})).ok);
+  await assert.rejects(machine.trials({trials: [{address: 0x300000}]}), /linker script cannot be moved/);
+  const listed = await machine.build({files: two, inspect: true});
+  assert.equal(listed.objects[0].names.find(({name}) => name === 'twice').global, true);
+});
+test('after review: a program too large for the room has no file with source, and null without a script', async () => {
+  const big = '.globl _start\n_start: li a7, 93\necall\n.bss\n.space 0x40000000\n';
+  const one = await machine.build({source: big});
+  assert.deepEqual([one.stage, one.messages.map(message => 'file' in message)], ['link', [false]]);
+  const two = await machine.build({files: [{name: 'big.s', text: big}]});
+  assert.deepEqual([two.stage, two.messages.at(-1).file, two.messages.at(-1).line], ['link', null, 0]);
 });

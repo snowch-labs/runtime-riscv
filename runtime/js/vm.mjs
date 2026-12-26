@@ -238,6 +238,8 @@ export class VM {
   pc() { return this.M.HEAPU64[this.M._rv_pc() >> 3]; }
   regs() { const at = this.M._rv_regs() >> 3; return Array.from(this.M.HEAPU64.subarray(at, at + 32)); }
   reg(i) { return this.M.HEAPU64[(this.M._rv_regs() >> 3) + i]; }
+  fregs() { const at = this.M._rv_fregs() >> 3; return Array.from(this.M.HEAPU64.subarray(at, at + 32)); }
+  fflags() { return this.M._rv_fflags(); }
   setReg(i, value) { if (i) this.M.HEAPU64[(this.M._rv_regs() >> 3) + i] = BigInt.asUintN(64, BigInt(value)); }
   // The program's memory, while it is paused at an instruction. map: Linux may still have to
   // put a page there, as it does at a program's first use. Only for an address that is known
