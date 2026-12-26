@@ -703,7 +703,7 @@ test('inspect lists the parts, names and relocations of each file, and the segme
   assert.deepEqual(built.objects.map(({name, type}) => [name, type]), [['main.o', 'relocatable'], ['twice.o', 'relocatable']]);
   const [main] = built.objects;
   assert.deepEqual(main.parts.map(({name, size}) => [name, size]), [['.text', 28], ['.data', 8], ['.bss', 0]]);
-  assert.deepEqual(main.names.map(({name, section, global}) => [name, section, global]), [['value', '.data', false], ['_start', '.text', true], ['twice', '*UND*', false]]);
+  assert.deepEqual(main.names.map(({name, section, global}) => [name, section, global]), [['value', '.data', false], ['_start', '.text', true], ['twice', '*UND*', true]]);
   assert.deepEqual(main.relocations.map(({section, offset, type, name}) => [section, offset, type, name]),
     [['.text', 0, 'R_RISCV_PCREL_HI20', 'value'], ['.text', 4, 'R_RISCV_PCREL_LO12_I', '.L0'], ['.text', 12, 'R_RISCV_CALL_PLT', 'twice']]);
   assert.deepEqual(main.segments, []);
@@ -728,4 +728,26 @@ test('a state has the floating point registers, also at the exit', async () => {
   assert.deepEqual([double(state.fregs[0]), double(state.fregs[1]), double(state.fregs[3]), state.fflags], [3, 1, Infinity, 8]);
   const done = await machine.run();
   assert.deepEqual([double(done.fregs[3]), done.fflags], [Infinity, 8]);
+});
+test('after review: a refused list, a crash, a script that Linux cannot load, a moved trial and other faults of ld', async () => {
+  const two = files(['main.s', MAIN], ['twice.s', TWICE]);
+  assert.ok((await machine.build({files: two})).ok);
+  await assert.rejects(machine.build({files: files(['-x.s', MAIN])}), /not such a name/);
+  await assert.rejects(machine.run(), /Build a program first/, 'a refused list clears the program');
+  const crash = await machine.build({files: files(['main.s', MAIN], ['twice.s', TWICE.replace('add a0, a0, a0', 'ld a0, 0(zero)')])});
+  assert.ok(crash.ok, crash.out);
+  assert.deepEqual((await machine.run()).crash, {line: 3, file: 'twice.s', past: false, address: BigInt(crash.code.find(({file}) => file === 'twice.s').address)});
+  const low = await machine.build({files: [...two, {name: 'place.ld', text: 'SECTIONS {\n  . = 0;\n  .text : { *(.text) }\n}\n'}]});
+  assert.deepEqual([low.ok, low.stage, low.messages.map(({file, line}) => [file, line])], [false, 'link', [['place.ld', 0]]]);
+  assert.match(low.messages[0].text, /^section \.text is at 0x0: a program must lie from 0x10000/);
+  const overlap = await machine.build({files: [...two, {name: 'place.ld', text: 'SECTIONS {\n  .text 0x20000 : { *(.text) }\n  .data 0x20004 : { *(.data) }\n}\n'}]});
+  assert.equal(overlap.stage, 'link');
+  assert.ok(overlap.messages.length > 0 && overlap.messages.every(({file, line}) => file === null && line === 0), JSON.stringify(overlap.messages));
+  assert.ok((await machine.build({files: two})).ok);
+  const [moved] = await machine.trials({trials: [{address: 0x200000}]});
+  assert.deepEqual([moved.end, moved.entry >= 0x200000], [{status: 42}, true]);
+  assert.ok((await machine.build({files: [...two, {name: 'place.ld', text: 'SECTIONS {\n  . = 0x200000;\n  .text : { *(.text) }\n  .data : { *(.data) }\n}\n'}]})).ok);
+  await assert.rejects(machine.trials({trials: [{address: 0x300000}]}), /linker script cannot be moved/);
+  const listed = await machine.build({files: two, inspect: true});
+  assert.equal(listed.objects[0].names.find(({name}) => name === 'twice').global, true);
 });

@@ -51,7 +51,7 @@ when it ends a request (below).
 | `exec` | `file`: the bytes of an RV64 Linux program, `limit` | `out`, `end`. For tests |
 
 `messages` is a list of `line`, `kind` and `text`, in the assembler's or linker's
-own words.
+own words, and `file` when the program was built from `files`.
 
 `code` is a list of the real instructions in the built program, in order: `address`,
 `line` in the source (and `file`, when the program was built from `files`), `word` (its 32 bits, as a number) and `text`. A short form such as
@@ -318,8 +318,8 @@ Changing a register while the program is paused is allowed, and lessons may use 
 
 Look for `files` in `features` first. v0.1.0-rc.2 and earlier do not have it.
 
-`build` takes `files` in place of `source`: a list of 1 to 16 `{name, text}`. A name is letters,
-digits, `_` and `-`, then `.s` for a file of assembly or `.ld` for a linker script. There is at most
+`build` takes `files` in place of `source`: a list of 1 to 16 `{name, text}`. A name starts with a letter or `_`,
+then has at most 40 more letters, digits, `_` and `-`, and ends in `.s` for a file of assembly or `.ld` for a linker script. There is at most
 one script, at least one file of assembly, and no two names alike. A list that breaks these rules is an
 error, and nothing runs. `source` keeps working, as one file.
 
@@ -328,8 +328,15 @@ error, and nothing runs. `source` keeps working, as one file.
   faults in several files. Then `ld` joins the object files, in the order of the list.
 - With a script, `ld` gets it with `-T`, and it places the parts. Without one, `ld` uses its own.
 - `file` stands beside each `line`: in `messages`, `code`, `crash` and a state, and `ranFile` beside
-  `ran`. With `source` alone none of these is there, as before. A fault in the script has the
-  script's name, and line 0 when `ld` does not say which line.
+  `ran`. With `source` alone none of these is there, as before. A syntax error in the script has the
+  script's name, and line 0 when `ld` does not say which line. Any other fault that `ld` names, such
+  as parts that overlap, has `file` `null` and line 0.
+- A script must keep every part from 0x10000 up to 0x40000000, where Linux can load the program. If it
+  does not, the build fails at `link`, with the script's name and line 0.
+- A program with a script cannot be moved: a trial with `address` is an error.
+- `labels` has no `file`. Two files may each have a local label with the same name. Then both are in
+  `labels`, and `memory` and `set` use the one with the lower address.
+- A list that breaks the rules above clears the program that was built before, as a failed build does.
 - A name that no file gives fails at `link`, with the file and line that use it. The program is a
   file called `program`.
 
@@ -341,13 +348,13 @@ reply then has `objects`, one for each file of assembly, and `program`, each wit
 | `name`, `type` | `main.o` or `program`; `relocatable` or `executable` |
 | `entry` | the address of the first instruction; 0 in an object file |
 | `parts` | the sections: `name`, `size`, `address`, `offset` in the file, `align` and `flags`, such as `ALLOC`, `CODE` or `READONLY` |
-| `names` | the symbols: `name`, `value`, `section` (`*UND*` when another file must give it), `global`, and `kind`, objdump's letters |
+| `names` | the symbols: `name`, `value`, `section` (`*UND*` when another file must give it), `global` (also true for `*UND*`, since another file must give it), and `kind`, objdump's letters |
 | `relocations` | the places that the linker fills in: `section`, `offset`, `type` such as `R_RISCV_CALL_PLT`, `name` and `addend` |
 | `segments` | what Linux loads: `type` (`LOAD` and others), `offset`, `address`, `fileSize`, `memorySize` and `flags` such as `rx` |
 
 Parts for a debugger (`.debug_*`) and `.riscv.attributes` are left out, with their names and
-relocations. A local name that the assembler made, such as `.L0`, stays, because a relocation can
-name it.
+relocations. A relocation can name a local label that the assembler made, such as `.L0`. It is not
+in `names`, because `objdump` does not list it.
 
 ## Floating point registers
 

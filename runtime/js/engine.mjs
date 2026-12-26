@@ -6,6 +6,7 @@ import {VM, REG, Stopped, OUTPUT_LIMIT} from './vm.mjs';
 const EXIT_CALLS = [93n, 94n];      // exit and exit_group
 const MAX_SOURCE = 48 * 1024;        // bytes of all source files together
 const MAX_FILES = 16;
+const LOWEST = 0x10000, HIGHEST = 0x40000000;   // where Linux in this machine can load a program
 // A file name: letters, digits, _ and -, then .s for assembly or .ld for the one linker script.
 const FILE_NAME = /^[A-Za-z_][\w-]{0,40}\.(s|ld)$/;
 const MAX_LINE = 1000;              // bytes in one typed line
@@ -105,7 +106,9 @@ export class Engine {
 
   // source: one file. files: a list of {name, text}. inspect: also list what is in each object file and the program.
   async build({source, files, inspect = false} = {}) {
-    const input = sources({source, files});
+    let input;
+    // A refused list is a failed build too: the old program is not what was asked for.
+    try { input = sources({source, files}); } catch (error) { this.built = this.session = this.pending = null; throw error; }
     return this.work(() => this.doBuild(input, inspect === true), () => ({ok: false, stage: 'stopped', messages: [], out: ''}), {keep: false});
   }
   async doBuild(input, inspect) {
@@ -127,6 +130,12 @@ export class Engine {
       const {ld, ...place} = await this.link('program', input), {code, labels} = place;
       if (full(ld)) return {ok: false, stage: 'memory', messages: [], out: out + ld.out, ms: now() - begin};
       if (ld.status) return {ok: false, stage: 'link', messages: said(ld.out), out: out + ld.out, ms: now() - begin};
+      // A linker script can put a part where Linux cannot load a program.
+      const outside = place.parts.find(({address, size}) => size > 0 && address < LOWEST || size > 0 && address + size > HIGHEST);
+      if (outside) {
+        const text = `section ${outside.name} is at 0x${outside.address.toString(16)}: a program must lie from 0x${LOWEST.toString(16)} up to 0x${HIGHEST.toString(16)}`;
+        return {ok: false, stage: 'link', messages: [{line: 0, file: input.list.find(one => !isAssembly(one))?.name ?? null, kind: 'error', text}], out: out + ld.out + text + '\n', ms: now() - begin};
+      }
       this.built = {...input.request, ...place};
       const objects = inspect ? await this.inspect(input) : undefined;
       return {ok: true, messages: said(out + ld.out), out: out + ld.out, ms: now() - begin,
@@ -493,6 +502,7 @@ export class Engine {
         // Linked again, at another place. Everything else about it stays the same.
         try { await this.vm.abandon(); } catch { await this.recover(); }
         const address = Number(trial.address);
+        if (built.files?.some(one => !isAssembly(one))) throw Error('A program with a linker script cannot be moved: the script places it.');
         if (!Number.isInteger(address) || address % 4096 || address < 0x10000 || address >= 0x40000000) throw Error('address must be a multiple of 4096, from 0x10000 to 0x3ffff000.');
         const {ld, ...place} = await this.link('moved', sources(built), '-Ttext-segment=0x' + address.toString(16));
         if (ld.status) throw Error('The program cannot go there: ' + ld.out);
@@ -571,7 +581,11 @@ export function messages(text, single = true) {
     if (link) { add(link[1], Number(link[2]), 'error', link[3]); continue; }
     // A fault in the linker script. ld gives line 0 when it cannot say which line.
     const script = /^ld:([\w-]+\.ld):(\d+): (.*)$/.exec(line);
-    if (script && !single) add(script[1], Number(script[2]), 'error', script[3]);
+    if (single) continue;
+    if (script) { add(script[1], Number(script[2]), 'error', script[3]); continue; }
+    // Any other fault of ld, such as parts that overlap or a name that no file gives: no file, line 0.
+    const other = /^ld: (?!.*: in function `)(?:warning: )?(.*)$/.exec(line);
+    if (other) add(null, 0, /^ld: warning: /.test(line) ? 'warning' : 'error', other[1]);
   }
   return list;
 }
@@ -635,7 +649,7 @@ export function listing(text) {
     .filter(({name}) => kept(name));
   const names = [...text.matchAll(/^([0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)]
     .filter(([, , kind, section]) => !/[df]/.test(kind) && kept(section))
-    .map(([, value, kind, section, name]) => ({name, value: parseInt(value, 16), section, global: /g/.test(kind), kind: kind.replace(/\s+/g, '')}));
+    .map(([, value, kind, section, name]) => ({name, value: parseInt(value, 16), section, global: /g/.test(kind) || section === '*UND*', kind: kind.replace(/\s+/g, '')}));
   const relocations = [];
   for (const [, section, rows] of text.matchAll(/^RELOCATION RECORDS FOR \[(\S+)\]:\n.*\n((?:[0-9a-f]{16} .*\n?)*)/gm)) {
     if (!kept(section)) continue;
