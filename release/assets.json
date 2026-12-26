@@ -14,12 +14,12 @@
     {
       "file": "machine.json",
       "size": 291,
-      "sha256": "ccadf3d1c598be1b1fbce61c859d17999ee443d2902ca34a3d16ace2dd75911f"
+      "sha256": "283a450e4f7443bc41402de857293c804e0d425e7a9cce7df7920a0cf8be38fd"
     },
     {
       "file": "machine.gz",
       "size": 3219241,
-      "sha256": "6e953482ee17740e7d9794ee3abd99089c1e95bd441d49600fe51ddf228f96ad"
+      "sha256": "c582877f32c4de345d7a5b453d2d1503461ae346a8b9496c417e0e892767aefe"
     }
   ]
 }
