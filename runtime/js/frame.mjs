@@ -258,7 +258,7 @@ export const totals = (manifest) => ({files: manifest.files.length,
 // - interrupt: Ctrl+C;
 // - memory: the labels in the answer to build, read, and memory and set in run and trials;
 // - network: the event {event: 'network', state, path} while files do not come.
-export const FEATURES = Object.freeze(['assembly', 'console', 'interrupt', 'network', 'memory']);
+export const FEATURES = Object.freeze(['assembly', 'console', 'interrupt', 'network', 'memory', 'files', 'floats']);
 // The commands that go to the machine as they are. INTERFACE.md describes them.
 const MACHINE = ['build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'read', 'interrupt'];
 

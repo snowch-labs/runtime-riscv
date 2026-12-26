@@ -34,7 +34,7 @@ when it ends a request (below).
 | Name | Data | Reply |
 |---|---|---|
 | `start` | none | `load`, `restore`: times in milliseconds |
-| `build` | `source` | `ok`, `out`, `messages`, `code`, `labels`; when it fails, `stage` in place of `code` and `labels`: `assemble`, `link`, `size`, `memory` or `stopped` |
+| `build` | `source`, or `files` (see "Several files"); `inspect` | `ok`, `out`, `messages`, `code`, `labels`, and `objects` and `program` with `inspect`; when it fails, `stage` in place of `code` and `labels`: `assemble`, `link`, `size`, `memory` or `stopped` |
 | `run` | `limit` in milliseconds, 5000 if not given; `memory` | a state, with `memory` if asked |
 | `step` | `restart`: true to begin again | a state, after one instruction |
 | `trials` | `trials`; `limit` in milliseconds, 3000 if not given; `maxSteps`, 300,000 if not given; `memory` | a list of `regs`, `out`, `end`, `changed`, `steps`, `entry`, and `memory` if asked, one for each trial |
@@ -54,7 +54,7 @@ when it ends a request (below).
 own words.
 
 `code` is a list of the real instructions in the built program, in order: `address`,
-`line` in the source, `word` (its 32 bits, as a number) and `text`. A short form such as
+`line` in the source (and `file`, when the program was built from `files`), `word` (its 32 bits, as a number) and `text`. A short form such as
 `li` or `la` can be two of them, with the same `line`. A step does one.
 
 `run`, `step`, `trials`, `open` and `check` need a program that was built. After a failed or
@@ -183,7 +183,7 @@ for the learner. Course and frame must have the same origin.
 | `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
 | `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
 
-`features` is `assembly`, `console`, `interrupt`, `network` and `memory`. **Look there before using a
+`features` is `assembly`, `console`, `interrupt`, `network`, `memory`, `files` and `floats`. **Look there before using a
 command,** and ignore fields that you do not know: a later version can have more of both.
 
 `start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
@@ -226,15 +226,18 @@ only then any other file.
 |---|---|
 | `live` | the program has more to run |
 | `line`, `pc` | the source line that runs next, or 0; its address, or `null` |
+| `file` | the file of `line`, or `null`. Only for a program built from `files` |
 | `ran` | the line that just ran (`step` only) |
+| `ranFile` | the file of `ran`. Only for a program built from `files` |
 | `waiting` | the step waits for a line (`step` only) |
 | `regs` | 32 numbers, `x0` to `x31`, as unsigned 64-bit BigInt. When the program is over: their values when it asked to exit, or `null` if it never did |
+| `fregs`, `fflags` | the floating point registers `f0` to `f31` as their 64 bits, unsigned BigInt, and the flags of `fcsr` as a number. A single precision value is in the low 32 bits, with the upper 32 bits all 1. When the program is over: as `regs`, or `null` |
 | `changed` | the numbers of the registers that the step changed (`step` only) |
 | `out`, `cut` | what the program printed; whether it was too long to keep |
 | `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}`. With `memory: true` beside the first two when Linux ran out of memory |
 | `memory` | the memory when it asked to exit (`run` only, and only if asked) |
 | `exited` | it asked to exit, and did not crash |
-| `crash` | after a crash: `line`, `past` (it ran past its last instruction) and `address` |
+| `crash` | after a crash: `line` (and `file`), `past` (it ran past its last instruction) and `address` |
 
 Every register but `sp` is 0 when a program starts. Linux leaves old values
 there; the runtime clears them.
@@ -311,21 +314,51 @@ then only for a program that waits for something else.
 
 Changing a register while the program is paused is allowed, and lessons may use it.
 
-## What can come later
+## Several files
 
-Later chapters need more than this version has. These additions will not break a page
-that works today. None of them is built yet.
+Look for `files` in `features` first. v0.1.0-rc.2 and earlier do not have it.
 
-| Need | Addition | In `features` |
-|---|---|---|
-| More than one source file | `files`, a list of `{name, text}`, in `build` in place of `source`. `source` keeps working | `files` |
-| | `file` beside each `line`: in `messages`, `code`, `crash` and a state. With `source` alone it is not there | `files` |
+`build` takes `files` in place of `source`: a list of 1 to 16 `{name, text}`. A name is letters,
+digits, `_` and `-`, then `.s` for a file of assembly or `.ld` for a linker script. There is at most
+one script, at least one file of assembly, and no two names alike. A list that breaks these rules is an
+error, and nothing runs. `source` keeps working, as one file.
+
+- Each file of assembly is assembled on its own, as `as` does on a computer, to an object file with
+  the same name and `.o`: `main.s` gives `main.o`. Every file is assembled, so `messages` can name
+  faults in several files. Then `ld` joins the object files, in the order of the list.
+- With a script, `ld` gets it with `-T`, and it places the parts. Without one, `ld` uses its own.
+- `file` stands beside each `line`: in `messages`, `code`, `crash` and a state, and `ranFile` beside
+  `ran`. With `source` alone none of these is there, as before. A fault in the script has the
+  script's name, and line 0 when `ld` does not say which line.
+- A name that no file gives fails at `link`, with the file and line that use it. The program is a
+  file called `program`.
+
+**`inspect: true`** also lists what `objdump -f -h -t -r -p` shows of each file. The
+reply then has `objects`, one for each file of assembly, and `program`, each with:
+
+| Field | Meaning |
+|---|---|
+| `name`, `type` | `main.o` or `program`; `relocatable` or `executable` |
+| `entry` | the address of the first instruction; 0 in an object file |
+| `parts` | the sections: `name`, `size`, `address`, `offset` in the file, `align` and `flags`, such as `ALLOC`, `CODE` or `READONLY` |
+| `names` | the symbols: `name`, `value`, `section` (`*UND*` when another file must give it), `global`, and `kind`, objdump's letters |
+| `relocations` | the places that the linker fills in: `section`, `offset`, `type` such as `R_RISCV_CALL_PLT`, `name` and `addend` |
+| `segments` | what Linux loads: `type` (`LOAD` and others), `offset`, `address`, `fileSize`, `memorySize` and `flags` such as `rx` |
+
+Parts for a debugger (`.debug_*`) and `.riscv.attributes` are left out, with their names and
+relocations. A local name that the assembler made, such as `.L0`, stays, because a relocation can
+name it.
+
+## Floating point registers
+
+Look for `floats` in `features` first. A state has `fregs` and `fflags`: see "A state". Nothing
+can change them from the page.
 
 ## Limits
 
 | What | Limit |
 |---|---|
-| Source | 48 KB |
+| Source | 48 KB, all files together; 16 files |
 | Memory in one answer | 4096 bytes for `read` and for each entry of `memory`, and 16 entries |
 | Output kept | 64 KB, then `cut` is true. `open` ends the program there, and `check` at 4 KB unless the request says otherwise |
 | Time | `run` 5 s and a trial 3 s, unless the request says otherwise. A step 5 s |
@@ -357,7 +390,7 @@ members of a `VM`. A test checks the list.
 | `input`, `endInput`, `interrupt` | Type into the program, end its input, send it Ctrl+C |
 | `abandon` | End a program that has not ended |
 | `breathe`, `halt`, `hurry` | Let the page's messages in; when `halt` is true, throw `Stopped`; when `hurry` is true, `follow` gives `running` at once |
-| `pc`, `reg`, `regs`, `setReg` | Read and set registers |
+| `pc`, `reg`, `regs`, `setReg`, `fregs`, `fflags` | Read and set registers; read the floating point registers and flags |
 | `paused`, `read`, `poke` | Whether the program is at an instruction; its memory. With `map`, `read` lets Linux put the page there first |
 | `live`, `end`, `out`, `text`, `cut` | Whether a program is there, how it ended, what it printed (`out` as bytes) |
 | `restore` | Go back to the saved machine |

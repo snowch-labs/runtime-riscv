@@ -116,7 +116,7 @@ test('save checks decoded bytes, keeps the manifest and reuses what verifies', a
   const {caches, env: e, s} = env();
   const commands = frame.commands(e);
   assert.deepEqual(await commands.hello(), {runtime: 'runtime-riscv', version: VERSION, base: BASE, saved: 'none',
-    kept: {files: 0, bytes: 0}, storage: true, keep: true, sets: {}, features: ['assembly', 'console', 'interrupt', 'network', 'memory']});
+    kept: {files: 0, bytes: 0}, storage: true, keep: true, sets: {}, features: ['assembly', 'console', 'interrupt', 'network', 'memory', 'files', 'floats']});
   const first = await commands.save({});
   assert.equal(first.complete, true);
   assert.equal(first.fetched, COUNT);

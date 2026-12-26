@@ -4,7 +4,10 @@
 import {VM, REG, Stopped, OUTPUT_LIMIT} from './vm.mjs';
 
 const EXIT_CALLS = [93n, 94n];      // exit and exit_group
-const MAX_SOURCE = 48 * 1024;
+const MAX_SOURCE = 48 * 1024;        // bytes of all source files together
+const MAX_FILES = 16;
+// A file name: letters, digits, _ and -, then .s for assembly or .ld for the one linker script.
+const FILE_NAME = /^[A-Za-z_][\w-]{0,40}\.(s|ld)$/;
 const MAX_LINE = 1000;              // bytes in one typed line
 const MAX_READ = 4096;              // bytes of memory in one answer
 const MAX_RANGES = 16;              // ranges of memory in one request
@@ -88,7 +91,7 @@ export class Engine {
   }
   // The answer is known. "stop" has nothing left to end while the machine gets ready again.
   async finish(built) { this.busy = false; await this.recover(built); }
-  async recover(built = this.built) { await this.restore(); if (built) await this.build(built); }
+  async recover(built = this.built) { await this.restore(); if (built) await this.build({source: built.source, files: built.files}); }
   needsProgram() { if (!this.built) throw Error('Build a program first. The last build failed or was stopped, or there was none.'); }
 
   // Go back to the saved machine. Also used when a program will not stop.
@@ -100,40 +103,71 @@ export class Engine {
     this.built = this.session = this.pending = null;
   }
 
-  async build({source}) {
-    return this.work(() => this.doBuild(source), () => ({ok: false, stage: 'stopped', messages: [], out: ''}), {keep: false});
+  // source: one file. files: a list of {name, text}. inspect: also list what is in each object file and the program.
+  async build({source, files, inspect = false} = {}) {
+    const input = sources({source, files});
+    return this.work(() => this.doBuild(input, inspect === true), () => ({ok: false, stage: 'stopped', messages: [], out: ''}), {keep: false});
   }
-  async doBuild(source) {
+  async doBuild(input, inspect) {
     this.built = this.session = this.pending = null;
-    if (new TextEncoder().encode(source).length > MAX_SOURCE) return {ok: false, stage: 'size', messages: [], out: ''};
+    const {list, single} = input, said = text => messages(text, single);
+    if (list.reduce((sum, {text}) => sum + new TextEncoder().encode(text).length, 0) > MAX_SOURCE) return {ok: false, stage: 'size', messages: [], out: ''};
     const begin = now();
     try { await this.vm.abandon(); } catch { await this.restore(); }
     try {
-      await this.vm.write('program.s', source.endsWith('\n') ? source : source + '\n');
-      const as = await this.vm.run('as -g -march=rv64g -mabi=lp64d -mno-relax -o program.o program.s');
-      if (full(as)) return {ok: false, stage: 'memory', messages: [], out: as.out, ms: now() - begin};
-      if (as.status) return {ok: false, stage: 'assemble', messages: messages(as.out), out: as.out, ms: now() - begin};
-      const {ld, ...place} = await this.link('program', source), {code, labels} = place;
-      if (full(ld)) return {ok: false, stage: 'memory', messages: [], out: ld.out, ms: now() - begin};
-      if (ld.status) return {ok: false, stage: 'link', messages: messages(ld.out), out: ld.out, ms: now() - begin};
-      this.built = {source, ...place};
-      return {ok: true, messages: messages(as.out), out: as.out + ld.out, ms: now() - begin,
-        code: Array.from(code, ([address, {line, word, text}]) => ({address, line, word, text})), labels};
+      for (const {name, text} of list) await this.vm.write(name, text.endsWith('\n') ? text : text + '\n');
+      // Each file of assembly on its own, as a real build does. Every file's errors are shown.
+      let out = '', failed = false;
+      for (const {name} of list.filter(isAssembly)) {
+        const as = await this.vm.run(`as -g -march=rv64g -mabi=lp64d -mno-relax -o ${object(name)} ${name}`);
+        if (full(as)) return {ok: false, stage: 'memory', messages: [], out: out + as.out, ms: now() - begin};
+        out += as.out; failed ||= as.status !== 0;
+      }
+      if (failed) return {ok: false, stage: 'assemble', messages: said(out), out, ms: now() - begin};
+      const {ld, ...place} = await this.link('program', input), {code, labels} = place;
+      if (full(ld)) return {ok: false, stage: 'memory', messages: [], out: out + ld.out, ms: now() - begin};
+      if (ld.status) return {ok: false, stage: 'link', messages: said(ld.out), out: out + ld.out, ms: now() - begin};
+      this.built = {...input.request, ...place};
+      const objects = inspect ? await this.inspect(input) : undefined;
+      return {ok: true, messages: said(out + ld.out), out: out + ld.out, ms: now() - begin,
+        code: Array.from(code, ([address, {line, file, word, text}]) => ({address, line, ...(single ? {} : {file}), word, text})), labels,
+        ...(objects && {objects, program: objects.pop()})};
     } catch (error) {
       await this.restore();
       throw error;
     }
   }
 
-  // Make a program from program.o, and list its instructions, its labels and its parts.
-  async link(file, source, options = '') {
-    const ld = await this.vm.run(`ld --no-relax --require-defined=_start ${options} -o ${file} program.o`);
+  // Make a program from the object files, and list its instructions, its labels and its parts.
+  // A file that ends in .ld is the linker script.
+  async link(file, {list, single}, options = '') {
+    const script = list.find(one => !isAssembly(one));
+    const ld = await this.vm.run(`ld --no-relax --require-defined=_start ${script ? `-T ${script.name} ` : ''}${options} -o ${file} ${list.filter(isAssembly).map(({name}) => object(name)).join(' ')}`);
     if (ld.status) return {ld};
-    const list = await this.vm.run(`objdump -h -t -d -l -M no-aliases ${file}`, {room: 1 << 23});      // 100 bytes for each instruction
-    return list.status ? {ld: list} : {ld, code: instructions(list.out), ...layout(list.out, source)};
+    const dump = await this.vm.run(`objdump -h -t -d -l -M no-aliases ${file}`, {room: 1 << 23});      // 100 bytes for each instruction
+    return dump.status ? {ld: dump} : {ld, code: instructions(dump.out, single), ...layout(dump.out, list.filter(isAssembly).map(({text}) => text).join('\n'))};
+  }
+
+  // What the tools that list a file show: for each object file its parts, names and the places that the
+  // linker fills in, and last the program with its parts, names and segments. Parts for debuggers are left out.
+  async inspect({list}) {
+    const found = [];
+    for (const name of [...list.filter(isAssembly).map(({name}) => object(name)), 'program']) {
+      const dump = await this.vm.run(`objdump -f -h -t -r -p ${name}`, {room: 1 << 22});
+      if (dump.status) throw Error(`objdump could not read ${name}: ${dump.out}`);
+      found.push({name, ...listing(dump.out)});
+    }
+    return found;
   }
 
   line(pc) { return this.code?.get(Number(pc))?.line ?? 0; }
+  // The line and, when the program was built from files, its file.
+  where(pc, key = 'line') {
+    const at = this.code?.get(Number(pc));
+    return this.built?.files ? {[key]: at?.line ?? 0, [key === 'line' ? 'file' : key + 'File']: at?.file ?? null} : {[key]: at?.line ?? 0};
+  }
+  // The floating point registers, as 64-bit patterns, and the flags of fcsr.
+  floats() { return {fregs: this.vm.fregs(), fflags: this.vm.fflags()}; }
   atExit() {
     return this.code.get(Number(this.vm.pc()))?.ecall && EXIT_CALLS.includes(this.vm.reg(17));
   }
@@ -151,12 +185,13 @@ export class Engine {
 
   // Until a program is loaded, what the console said last is not its output, and nothing of
   // the program before belongs in its state.
-  unload() { this.loaded = false; this.last = null; this.steps = this.ran = 0; }
+  unload() { this.loaded = false; this.last = this.lastFloats = null; this.steps = this.ran = 0; }
   output() { return this.loaded ? this.vm.text() : ''; }
   state(extra = {}) {
     const {vm} = this;
-    return {live: vm.live, line: vm.live ? this.line(vm.pc()) : 0, pc: vm.live ? vm.pc() : null, regs: vm.live ? vm.regs() : this.last,
-      out: this.output(), cut: this.loaded && vm.cut, end: vm.live ? null : vm.end, steps: this.steps, ...extra};
+    const over = this.lastFloats ?? {fregs: null, fflags: null};
+    return {live: vm.live, ...this.where(vm.live ? vm.pc() : null), pc: vm.live ? vm.pc() : null, regs: vm.live ? vm.regs() : this.last,
+      ...(vm.live ? this.floats() : over), out: this.output(), cut: this.loaded && vm.cut, end: vm.live ? null : vm.end, steps: this.steps, ...extra};
   }
 
   // Run to the end. Registers are read when the program asks to exit.
@@ -164,7 +199,7 @@ export class Engine {
   async run({limit, memory} = {}) {
     this.needsProgram();
     const wanted = asked(memory);
-    this.last = null;
+    this.last = this.lastFloats = null;
     return this.work(() => this.doRun(usable(limit, 5000), wanted), () => this.ended({exited: false, ...nothing(wanted)}));
   }
   // What the page gets when "stop" ended a program.
@@ -239,7 +274,7 @@ export class Engine {
       if (state === 'stopped') {
         // Registers are read when the program asks to exit.
         session.calling = !session.calling;
-        if (session.calling && EXIT_CALLS.includes(vm.reg(17))) { session.regs = vm.regs(); session.memory = this.kept(session.wanted); session.exited = true; continue; }
+        if (session.calling && EXIT_CALLS.includes(vm.reg(17))) { session.regs = vm.regs(); session.floats = this.floats(); session.memory = this.kept(session.wanted); session.exited = true; continue; }
       }
       if (vm.out.length >= session.maxOutput) return 'output';
       if (session.asked) continue;
@@ -252,7 +287,7 @@ export class Engine {
   // The reply for a run that is over. Gets the machine ready again after one that did not end by itself.
   async result(session) {
     const {vm} = this, lost = vm.live || vm.end.lost;
-    this.session = null; this.last = session.regs;
+    this.session = null; this.last = session.regs; this.lastFloats = session.floats ?? null;
     if (lost) vm.live = false;
     const result = this.state({exited: session.exited, ms: Math.round(session.used), ...(session.memory ? {memory: session.memory} : nothing(session.wanted))});
     if (lost) { result.end = {timeout: true}; await this.finish(); return result; }
@@ -271,7 +306,7 @@ export class Engine {
       const pc = vm.pc(), regs = vm.regs();
       const state = await this.stepWith(lines, 1000);
       if (state === 'running' || state === 'waiting') break;
-      if (state === 'ended') return {crash: {line: this.line(pc), past: !this.code.has(Number(pc)), address: pc}, regs};
+      if (state === 'ended') return {crash: {...this.where(pc), past: !this.code.has(Number(pc)), address: pc}, regs};
     }
     try { await vm.abandon(); } catch { await this.recover(); }
     return {};
@@ -395,14 +430,14 @@ export class Engine {
   async doStep(restart) {
     if (this.pending && !restart) return this.stepWaits();
     if (restart || !this.vm.live || this.session) { this.unload(); await this.load(); }
-    const {vm} = this, pc = vm.pc(), before = vm.regs(), ran = this.ran = this.line(pc), exited = this.atExit();
-    this.pending = {pc, before, ran, exited};
+    const {vm} = this, pc = vm.pc(), before = vm.regs(), floats = this.floats(), ran = this.ran = this.line(pc), exited = this.atExit();
+    this.pending = {pc, before, floats, ran, exited};
     return this.endStep(await vm.step(5000));
   }
   // While it waits, Linux has the registers. Show them as they were before the step.
   stepWaits() {
-    const {pc, before, ran} = this.pending;
-    return {...this.state({ran, exited: false, changed: []}), line: ran, pc, regs: before, waiting: true};
+    const {pc, before, floats, ran} = this.pending;
+    return {...this.state({...this.where(pc, 'ran'), exited: false, changed: []}), ...this.where(pc), pc, regs: before, ...floats, waiting: true};
   }
   async feedStep(feed, interrupted = false) {
     return this.work(async () => { this.pending.interrupted = interrupted; feed(); return this.endStep(await this.vm.follow(5000)); },
@@ -410,14 +445,14 @@ export class Engine {
   }
   async endStep(result) {
     if (result === 'waiting') return this.stepWaits();
-    const {vm} = this, {pc, before, ran, exited, interrupted} = this.pending;
+    const {vm} = this, {pc, before, floats, ran, exited, interrupted} = this.pending, at = this.where(pc, 'ran');
     this.pending = null;
     this.steps++;
-    if (result !== 'stopped') this.last = before;
-    if (result === 'running' || vm.end?.lost && !vm.live) { vm.live = false; const state = this.state({ran, end: {timeout: true}}); await this.finish(); return state; }
+    if (result !== 'stopped') { this.last = before; this.lastFloats = floats; }
+    if (result === 'running' || vm.end?.lost && !vm.live) { vm.live = false; const state = this.state({...at, end: {timeout: true}}); await this.finish(); return state; }
     const after = this.state().regs;
-    return this.state({ran, exited, changed: REG.map((_, i) => i).filter(i => after[i] !== before[i]),
-      ...(vm.live || exited || !vm.end.signal || vm.end.memory || interrupted ? {} : {crash: {line: ran, past: !this.code.has(Number(pc)), address: pc}})});
+    return this.state({...at, exited, changed: REG.map((_, i) => i).filter(i => after[i] !== before[i]),
+      ...(vm.live || exited || !vm.end.signal || vm.end.memory || interrupted ? {} : {crash: {...this.where(pc), past: !this.code.has(Number(pc)), address: pc}})});
   }
 
   // Run the built program several times under changed conditions. Each trial:
@@ -459,7 +494,7 @@ export class Engine {
         try { await this.vm.abandon(); } catch { await this.recover(); }
         const address = Number(trial.address);
         if (!Number.isInteger(address) || address % 4096 || address < 0x10000 || address >= 0x40000000) throw Error('address must be a multiple of 4096, from 0x10000 to 0x3ffff000.');
-        const {ld, ...place} = await this.link('moved', built.source, '-Ttext-segment=0x' + address.toString(16));
+        const {ld, ...place} = await this.link('moved', sources(built), '-Ttext-segment=0x' + address.toString(16));
         if (ld.status) throw Error('The program cannot go there: ' + ld.out);
         program = {file: 'moved', ...place};
       }
@@ -504,14 +539,39 @@ export class Engine {
 const full = tool => tool.memory || tool.status > 0 && /^\S+: out of memory allocating /m.test(tool.out);
 const gzipped = bytes => bytes[0] === 0x1f && bytes[1] === 0x8b;
 
-// GNU as and ld name the file and, for as, the line.
-export function messages(text) {
-  const list = [];
+// The request's files, checked: {list, single, request}. With source alone there is one file, program.s,
+// and no reply names a file.
+export function sources({source, files}) {
+  if (files === undefined) {
+    if (typeof source !== 'string') throw Error('Give source, a text, or files, a list of {name, text}.');
+    return {list: [{name: 'program.s', text: source}], single: true, request: {source}};
+  }
+  if (source !== undefined) throw Error('Give source or files, not both.');
+  if (!Array.isArray(files) || !files.length || files.length > MAX_FILES) throw Error(`files must be a list of 1 to ${MAX_FILES} {name, text}.`);
+  const list = files.map(({name, text} = {}) => {
+    if (typeof name !== 'string' || !FILE_NAME.test(name) || typeof text !== 'string')
+      throw Error(`Each file needs a name, such as main.s or link.ld, and a text. "${name}" is not such a name.`);
+    return {name, text};
+  });
+  if (new Set(list.map(({name}) => object(name))).size < list.length) throw Error('Two files have the same name.');
+  if (!list.some(isAssembly)) throw Error('files needs at least one file of assembly, ending in .s.');
+  if (list.filter(one => !isAssembly(one)).length > 1) throw Error('files can have only one linker script, ending in .ld.');
+  return {list, single: false, request: {files: list}};
+}
+const isAssembly = ({name}) => name.endsWith('.s');
+const object = name => name.replace(/\.s$/, '.o');
+
+// GNU as and ld name the file and, for as, the line. single: leave the file's name out, as before files.
+export function messages(text, single = true) {
+  const list = [], add = (file, line, kind, words) => list.push({line, ...(single ? {} : {file}), kind, text: words});
   for (const line of text.split('\n')) {
-    const at = /^(?:\/work\/)?program\.s:(\d+): (?:(Error|Warning|Fatal error): )?(.*)$/.exec(line);
-    if (at) { list.push({line: Number(at[1]), kind: (at[2] ?? 'Error').toLowerCase(), text: at[3]}); continue; }
-    const link = /program\.s:(\d+):\(\.\w+\+0x[0-9a-f]+\): (.*)$/.exec(line);
-    if (link) list.push({line: Number(link[1]), kind: 'error', text: link[2]});
+    const at = /^(?:\/work\/)?([\w-]+\.s):(\d+): (?:(Error|Warning|Fatal error): )?(.*)$/.exec(line);
+    if (at) { add(at[1], Number(at[2]), (at[3] ?? 'Error').toLowerCase(), at[4]); continue; }
+    const link = /([\w-]+\.s):(\d+):\(\.\w+\+0x[0-9a-f]+\): (.*)$/.exec(line);
+    if (link) { add(link[1], Number(link[2]), 'error', link[3]); continue; }
+    // A fault in the linker script. ld gives line 0 when it cannot say which line.
+    const script = /^ld:([\w-]+\.ld):(\d+): (.*)$/.exec(line);
+    if (script && !single) add(script[1], Number(script[2]), 'error', script[3]);
   }
   return list;
 }
@@ -550,14 +610,42 @@ function asked(memory) {
 }
 const nothing = wanted => wanted && {memory: wanted.map(() => null)};
 
-export function instructions(text) {
+export function instructions(text, single = true) {
   const code = new Map();
-  let line = 0;
+  let line = 0, file = null;
   for (const row of text.split('\n')) {
-    const source = /program\.s:(\d+)/.exec(row);
-    if (source) { line = Number(source[1]); continue; }
+    const source = /^(?:\/work\/)?([\w-]+\.s):(\d+)/.exec(row);
+    if (source) { file = source[1]; line = Number(source[2]); continue; }
     const at = /^\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(\S.*)$/.exec(row);
-    if (at) code.set(parseInt(at[1], 16), {line, word: parseInt(at[2], 16), text: at[3].replace(/\s+#.*$/, '').trim().replace(/\s+/g, ' '), ecall: /^ecall\b/.test(at[3])});
+    if (at) code.set(parseInt(at[1], 16), {line, ...(single ? {} : {file}), word: parseInt(at[2], 16), text: at[3].replace(/\s+#.*$/, '').trim().replace(/\s+/g, ' '), ecall: /^ecall\b/.test(at[3])});
   }
   return code;
+}
+
+// objdump -f -h -t -r -p of one file, without the parts for debuggers.
+//   parts: name, size, address, offset in the file, align, flags (CONTENTS, ALLOC, CODE, ...)
+//   names: name, value, section ('*UND*' when another file must give it), global, kind (the letters of objdump)
+//   relocations: section, offset, type, name, addend: the places that the linker fills in
+//   segments: what Linux loads: type, offset, address, fileSize, memorySize, flags (r, w, x)
+//   entry: the address of the first instruction (0 in an object file); type: relocatable or executable
+export function listing(text) {
+  const kept = name => !/^\.debug_|^\.riscv\.attributes$/.test(name);
+  const parts = [...text.matchAll(/^ *\d+ (\S+) +([0-9a-f]+) +([0-9a-f]+) +[0-9a-f]+ +([0-9a-f]+) +2\*\*(\d+)\n +(.*)$/gm)]
+    .map(([, name, size, address, offset, align, flags]) => ({name, size: parseInt(size, 16), address: parseInt(address, 16), offset: parseInt(offset, 16), align: 2 ** Number(align), flags: flags.split(', ').map(flag => flag.trim())}))
+    .filter(({name}) => kept(name));
+  const names = [...text.matchAll(/^([0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)]
+    .filter(([, , kind, section]) => !/[df]/.test(kind) && kept(section))
+    .map(([, value, kind, section, name]) => ({name, value: parseInt(value, 16), section, global: /g/.test(kind), kind: kind.replace(/\s+/g, '')}));
+  const relocations = [];
+  for (const [, section, rows] of text.matchAll(/^RELOCATION RECORDS FOR \[(\S+)\]:\n.*\n((?:[0-9a-f]{16} .*\n?)*)/gm)) {
+    if (!kept(section)) continue;
+    for (const [, offset, type, value] of rows.matchAll(/^([0-9a-f]{16}) (\S+) +(.*?) *$/gm)) {
+      const [, name, sign, addend] = /^(.*?)(?:([+-])0x([0-9a-f]+))?$/.exec(value);
+      relocations.push({section, offset: parseInt(offset, 16), type, name, addend: addend ? (sign === '-' ? -1 : 1) * parseInt(addend, 16) : 0});
+    }
+  }
+  const segments = [...text.matchAll(/^ +(\S+) off +0x([0-9a-f]+) vaddr 0x([0-9a-f]+) paddr 0x[0-9a-f]+ align 2\*\*\d+\n +filesz 0x([0-9a-f]+) memsz 0x([0-9a-f]+) flags (\S+)$/gm)]
+    .map(([, type, offset, address, fileSize, memorySize, flags]) => ({type: /^0x/.test(type) ? 'other' : type, offset: parseInt(offset, 16), address: parseInt(address, 16), fileSize: parseInt(fileSize, 16), memorySize: parseInt(memorySize, 16), flags: flags.replace(/-/g, '')}));
+  const entry = /^start address 0x([0-9a-f]+)$/m.exec(text);
+  return {type: /\bEXEC_P\b/.test(text) ? 'executable' : 'relocatable', entry: entry ? parseInt(entry[1], 16) : 0, parts, names, relocations, segments};
 }
