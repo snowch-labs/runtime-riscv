@@ -134,7 +134,7 @@ export class Engine {
       const outside = place.parts.find(({address, size}) => size > 0 && address < LOWEST || size > 0 && address + size > HIGHEST);
       if (outside) {
         const text = `section ${outside.name} is at 0x${outside.address.toString(16)}: a program must lie from 0x${LOWEST.toString(16)} up to 0x${HIGHEST.toString(16)}`;
-        return {ok: false, stage: 'link', messages: [{line: 0, file: input.list.find(one => !isAssembly(one))?.name ?? null, kind: 'error', text}], out: out + ld.out + text + '\n', ms: now() - begin};
+        return {ok: false, stage: 'link', messages: [{line: 0, ...(input.single ? {} : {file: input.list.find(one => !isAssembly(one))?.name ?? null}), kind: 'error', text}], out: out + ld.out + text + '\n', ms: now() - begin};
       }
       this.built = {...input.request, ...place};
       const objects = inspect ? await this.inspect(input) : undefined;

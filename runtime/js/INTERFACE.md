@@ -51,7 +51,8 @@ when it ends a request (below).
 | `exec` | `file`: the bytes of an RV64 Linux program, `limit` | `out`, `end`. For tests |
 
 `messages` is a list of `line`, `kind` and `text`, in the assembler's or linker's
-own words, and `file` when the program was built from `files`.
+own words, and `file` when the program was built from `files`. One message is the runtime's own:
+a program that lies outside 0x10000 to 0x40000000 fails at `link` with "section ... is at ...".
 
 `code` is a list of the real instructions in the built program, in order: `address`,
 `line` in the source (and `file`, when the program was built from `files`), `word` (its 32 bits, as a number) and `text`. A short form such as
@@ -329,10 +330,11 @@ error, and nothing runs. `source` keeps working, as one file.
 - With a script, `ld` gets it with `-T`, and it places the parts. Without one, `ld` uses its own.
 - `file` stands beside each `line`: in `messages`, `code`, `crash` and a state, and `ranFile` beside
   `ran`. With `source` alone none of these is there, as before. A syntax error in the script has the
-  script's name, and line 0 when `ld` does not say which line. Any other fault that `ld` names, such
-  as parts that overlap, has `file` `null` and line 0.
-- A script must keep every part from 0x10000 up to 0x40000000, where Linux can load the program. If it
-  does not, the build fails at `link`, with the script's name and line 0.
+  script's name, and line 0 when `ld` does not say which line. Any other fault or warning that `ld`
+  names, such as parts that overlap, has `file` `null` and line 0, with `kind` `error` or `warning`.
+- Every part must lie from 0x10000 up to 0x40000000, where Linux can load the program. A script can
+  break this, and so can a very large `.bss`. Then the build fails at `link`, with line 0 and the
+  script's name, or `file` `null` without a script.
 - A program with a script cannot be moved: a trial with `address` is an error.
 - `labels` has no `file`. Two files may each have a local label with the same name. Then both are in
   `labels`, and `memory` and `set` use the one with the lower address.

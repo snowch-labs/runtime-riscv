@@ -751,3 +751,10 @@ test('after review: a refused list, a crash, a script that Linux cannot load, a 
   const listed = await machine.build({files: two, inspect: true});
   assert.equal(listed.objects[0].names.find(({name}) => name === 'twice').global, true);
 });
+test('after review: a program too large for the room has no file with source, and null without a script', async () => {
+  const big = '.globl _start\n_start: li a7, 93\necall\n.bss\n.space 0x40000000\n';
+  const one = await machine.build({source: big});
+  assert.deepEqual([one.stage, one.messages.map(message => 'file' in message)], ['link', [false]]);
+  const two = await machine.build({files: [{name: 'big.s', text: big}]});
+  assert.deepEqual([two.stage, two.messages.at(-1).file, two.messages.at(-1).line], ['link', null, 0]);
+});
