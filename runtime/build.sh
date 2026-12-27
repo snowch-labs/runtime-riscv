@@ -48,6 +48,10 @@ unpack() {
     tar xf "$D/$(field $n file)" -C "$B/src-$n" --strip-components=1
   done
   for p in "$HERE"/tinyemu/patches/*.patch; do patch -s -d "$B/src-tinyemu" -p1 <"$p"; done
+  # The musl maintainers' fixes for CVE-2026-107891 (regcomp) and CVE-2026-6042 (iconv), not yet in a release.
+  for p in "$HERE"/musl/patches/*.patch; do patch -s -d "$B/src-musl" -p1 <"$p"; done
+  # The binutils maintainers' fix for CVE-2025-0840 (objdump), as Ubuntu applies it to 2.42.
+  for p in "$HERE"/binutils/patches/*.patch; do patch -s -d "$B/src-binutils" -p1 <"$p"; done
   cp "$HERE"/tinyemu/web/* "$B/src-tinyemu/"
 }
 firmware() {

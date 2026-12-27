@@ -43,24 +43,24 @@
     },
     {
       "name": "busybox",
-      "version": "1.36.1",
+      "version": "1.37.0",
       "licence": "GPL-2.0-only; shell/ash.c: also a BSD-3-Clause notice",
-      "file": "busybox-1.36.1.tar.bz2",
-      "url": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2",
-      "size": 2525473,
-      "sha256": "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314",
+      "file": "busybox-1.37.0.tar.bz2",
+      "url": "https://busybox.net/downloads/busybox-1.37.0.tar.bz2",
+      "size": 2565764,
+      "sha256": "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4",
       "part": "Small tools in the machine",
       "licences": [
         "busybox-LICENSE.txt",
         "busybox-ash-BSD.txt"
       ],
       "signature": {
-        "url": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2.sig",
+        "url": "https://busybox.net/downloads/busybox-1.37.0.tar.bz2.sig",
         "key": "https://busybox.net/~vda/vda_pubkey.gpg",
         "fingerprint": "C9E9416F76E610DBD09D040F47B70C55ACC9965B",
         "signer": "the BusyBox maintainer"
       },
-      "checksums": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2.sha256",
+      "checksums": "https://busybox.net/downloads/busybox-1.37.0.tar.bz2.sha256",
       "verified": "signature",
       "confirmed": "Signature by the BusyBox maintainer is good. The published .sha256 file matches too."
     },
@@ -90,18 +90,18 @@
     },
     {
       "name": "musl",
-      "version": "1.2.4",
+      "version": "1.2.6",
       "licence": "MIT",
-      "file": "musl-1.2.4.tar.gz",
-      "url": "https://musl.libc.org/releases/musl-1.2.4.tar.gz",
-      "size": 1063758,
-      "sha256": "7a35eae33d5372a7c0da1188de798726f68825513b7ae3ebe97aaaa52114f039",
+      "file": "musl-1.2.6.tar.gz",
+      "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+      "size": 1082499,
+      "sha256": "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a",
       "part": "C library",
       "licences": [
         "musl-COPYRIGHT.txt"
       ],
       "signature": {
-        "url": "https://musl.libc.org/releases/musl-1.2.4.tar.gz.asc",
+        "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz.asc",
         "key": "https://musl.libc.org/musl.pub",
         "fingerprint": "836489290BB6B70F99FFDA0556BCDB593020450F",
         "signer": "the musl release key"
