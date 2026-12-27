@@ -56,7 +56,9 @@ Beside them: \`runtime-riscv-source.tar.gz\`, this project's own source at the r
 \`gcc-objects.txt\`. \`SHA256SUMS\` on the release lists every file.
 
 Each archive is the publisher's own file. \`runtime/tools/verify-sources.mjs\` repeats the checks in the last column.
-Our patches are applied to TinyEMU only.
+Our patches are applied to TinyEMU. musl gets two fixes from its maintainers, for CVE-2026-107891 and CVE-2026-6042,
+and binutils one, for CVE-2025-0840. They are in \`runtime/musl/patches/\` and \`runtime/binutils/patches/\` in
+\`runtime-riscv-source.tar.gz\`. Nothing else is patched.
 
 \`gcc-objects.txt\` lists the few GCC objects inside each program. Ubuntu's \`gcc-13\` and \`gcc-13-cross\` packages
 built the compiler from the GCC archive above; their packaging and patches are the four \`gcc-13\` files. None of those

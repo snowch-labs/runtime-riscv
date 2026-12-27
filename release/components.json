@@ -56,15 +56,15 @@
     },
     {
       "name": "busybox",
-      "title": "BusyBox 1.36.1, unchanged, with this project's settings",
+      "title": "BusyBox 1.37.0, unchanged, with this project's settings",
       "licences": ["GPL-2.0-only", "BSD-3-Clause"],
       "files": ["machine.gz"],
       "notices": ["licences/busybox-LICENSE.txt", "licences/busybox-ash-BSD.txt"],
-      "source": ["busybox-1.36.1.tar.bz2", "runtime-riscv-source.tar.gz", "BUILD.md"]
+      "source": ["busybox-1.37.0.tar.bz2", "runtime-riscv-source.tar.gz", "BUILD.md"]
     },
     {
       "name": "binutils",
-      "title": "GNU binutils 2.42, unchanged: as, ld and objdump",
+      "title": "GNU binutils 2.42 with one fix from its maintainers: as, ld and objdump",
       "statement": "Files that say \"GPL version 2 or later\" are taken under version 3.",
       "licences": ["GPL-3.0-or-later", "LGPL-2.0-or-later", "LGPL-2.1-or-later", "BSD-3-Clause", "Zlib"],
       "files": ["machine.gz"],
@@ -73,11 +73,11 @@
     },
     {
       "name": "musl",
-      "title": "musl 1.2.4, the C library linked into each program",
+      "title": "musl 1.2.6 with two fixes from its maintainers, the C library linked into each program",
       "licences": ["MIT"],
       "files": ["machine.gz"],
       "notices": ["licences/musl-COPYRIGHT.txt"],
-      "source": ["musl-1.2.4.tar.gz", "runtime-riscv-source.tar.gz", "BUILD.md"]
+      "source": ["musl-1.2.6.tar.gz", "runtime-riscv-source.tar.gz", "BUILD.md"]
     },
     {
       "name": "gcc-runtime",
