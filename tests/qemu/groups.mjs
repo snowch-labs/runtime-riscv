@@ -343,7 +343,9 @@ function vmemory() {
       const m = masked ? ', v0.t' : '';
       list.push(vcase(`vle${eew}.v ${name}${m}`, [vset(set), 'la a0, middle', `vle${eew}.v v8, (a0)${m}`]));
       list.push(vcase(`vse${eew}.v ${name}${m}`, [vset(set), 'la a0, middle', `vse${eew}.v v16, (a0)${m}`]));
-      for (const stride of [0, eew / 8, 2 * eew / 8, -eew / 8, 24])
+      // Every element stays inside the half of the area above (or below) middle: 2560 bytes.
+      const vl = Math.min(set.avl < 0 ? Infinity : set.avl, 128 * l8 / 8 / set.sew);
+      for (const stride of [0, eew / 8, 2 * eew / 8, -eew / 8, 24].filter(stride => Math.abs(stride) * (vl - 1) + eew / 8 <= AREA * 4))
         list.push(vcase(`vlse${eew}.v ${name} stride ${stride}${m}`, [vset(set), 'la a0, middle', `li a1, ${stride}`, `vlse${eew}.v v8, (a0), a1${m}`]),
           vcase(`vsse${eew}.v ${name} stride ${stride}${m}`, [vset(set), 'la a0, middle', `li a1, ${stride}`, `vsse${eew}.v v16, (a0), a1${m}`]));
     }
