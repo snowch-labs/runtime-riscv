@@ -21,12 +21,14 @@ const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-'));
 const at = name => path.join(folder, name);
 function assemble(part, detail = -1) {
   fs.writeFileSync(at('t.s'), program(part));
-  execFileSync(X + 'as', ['-march=rv64gc', '-mabi=lp64d', '-mno-relax', '--defsym', 'DETAIL=' + detail, '-o', at('t.o'), at('t.s')]);
+  execFileSync(X + 'as', ['-march=rv64gcv_zbb', '-mabi=lp64d', '-mno-relax', '--defsym', 'DETAIL=' + detail, '-o', at('t.o'), at('t.s')]);
   execFileSync(X + 'ld', ['--no-relax', ...(part.far ? LINK : []), '-o', at('t'), at('t.o')]);
   return fs.readFileSync(at('t'));
 }
-function onQemu(count, area) {
-  const done = spawnSync(QEMU, [at('t')], {maxBuffer: 1 << 24, timeout: 60000});
+// Vectors of 128 bits and Zbb, as in the runtime. Other groups keep QEMU's own processor.
+const CPU = ['-cpu', 'rv64,v=true,vlen=128,elen=64,vext_spec=v1.0,zbb=true'];
+function onQemu(count, area, cpu) {
+  const done = spawnSync(QEMU, [...(cpu ? CPU : []), at('t')], {maxBuffer: 1 << 24, timeout: 60000});
   return {said: done.stdout.toString(), read: results(done.stdout.toString(), count, area), end: done.signal ?? done.status};
 }
 async function onRuntime(machine, file, count, area) {
@@ -43,9 +45,9 @@ try {
     let different = 0;
     if (!all.length) { failed++; console.log(`FAIL ${group.name}: no cases`); continue; }
     for (let from = 0; from < all.length; from += SIZE) {
-      const part = {cases: all.slice(from, from + SIZE), data, area, far};
+      const part = {cases: all.slice(from, from + SIZE), data, area, far}, cpu = group.cpu;
       const file = assemble(part), count = part.cases.length;
-      const [here, there] = [await onRuntime(machine, file, count, area), onQemu(count, area)];
+      const [here, there] = [await onRuntime(machine, file, count, area), onQemu(count, area, cpu)];
       if (!here.read || !there.read || here.end !== there.end) {
         different++;
         console.log(`  ${group.name}: a program did not finish. Runtime: ${here.end}. QEMU: ${there.end}.`);
@@ -55,7 +57,7 @@ try {
       different += wrong.length;
       // Name the registers. In a mixture one fault spreads, so the first is the one that counts.
       for (const i of wrong.slice(0, Math.max(0, SHOW - (different - wrong.length)))) {
-        const again = assemble(part, i), a = (await onRuntime(machine, again, count, area)).read, b = onQemu(count, area).read;
+        const again = assemble(part, i), a = (await onRuntime(machine, again, count, area)).read, b = onQemu(count, area, cpu).read;
         console.log(`  ${group.name}, case ${from + i}: ${part.cases[i].name}`);
         if (a && b) names(area).forEach((name, n) => { if (a.detail[n] !== b.detail[n]) console.log(`    ${name}: runtime ${a.detail[n]}, QEMU ${b.detail[n]}`); });
       }

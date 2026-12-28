@@ -184,7 +184,7 @@ for the learner. Course and frame must have the same origin.
 | `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
 | `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
 
-`features` is `assembly`, `console`, `interrupt`, `network`, `memory`, `files` and `floats`. **Look there before using a
+`features` is `assembly`, `console`, `interrupt`, `network`, `memory`, `files`, `floats` and `vectors`. **Look there before using a
 command,** and ignore fields that you do not know: a later version can have more of both.
 
 `start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
@@ -233,6 +233,7 @@ only then any other file.
 | `waiting` | the step waits for a line (`step` only) |
 | `regs` | 32 numbers, `x0` to `x31`, as unsigned 64-bit BigInt. When the program is over: their values when it asked to exit, or `null` if it never did |
 | `fregs`, `fflags` | the floating point registers `f0` to `f31` as their 64 bits, unsigned BigInt, and the flags of `fcsr` as a number. A single precision value is in the low 32 bits, with the upper 32 bits all 1. When the program is over: as `regs`, or `null` |
+| `vregs`, `vl`, `vtype` | the vector registers `v0` to `v31`, each a `Uint8Array` of its 16 bytes, lowest first; `vl` as a number; `vtype` as an unsigned BigInt. All three are `null` until the program has used a vector instruction. When the program is over: as `regs`, or `null`. See "Vectors and Zbb" |
 | `changed` | the numbers of the registers that the step changed (`step` only) |
 | `out`, `cut` | what the program printed; whether it was too long to keep |
 | `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}`. With `memory: true` beside the first two when Linux ran out of memory |
@@ -363,6 +364,31 @@ in `names`, because `objdump` does not list it.
 Look for `floats` in `features` first. A state has `fregs` and `fflags`: see "A state". Nothing
 can change them from the page.
 
+## Vectors and Zbb
+
+Look for `vectors` in `features` first. The processor then has a part of the vector extension
+1.0, with vectors of 128 bits (`vlenb` is 16), and the bit operations of Zbb. Linux lets every
+program use vectors. The assembler still builds for `rv64g`, so a program asks for more with a
+line such as `.option arch, +v` or `.option arch, +zbb`.
+
+- **Vectors:** `vsetvli`, `vsetivli` and `vsetvl`, with elements of 8 to 64 bits and groups of
+  1/8 to 8 registers. Loads and stores that are unit-stride, strided, of a mask and of whole
+  registers. The integer `vadd`, `vsub`, `vrsub`, `vand`, `vor`, `vxor`, shifts, `vmin`, `vmax`
+  and their unsigned forms, the compares `vmseq` to `vmsgt`, `vmul`, `vmulh`, `vmulhu`,
+  `vmerge` and `vmv`, the integer reductions, `vmv.x.s`, `vmv.s.x`, `vid.v`, `vcpop.m`,
+  `vfirst.m`, the mask logic and the whole-register moves. Any other vector instruction stops the
+  program with signal 4, as on a processor without it.
+- Places past `vl`, and those that a mask leaves out, keep what they held, also with `ta` or `ma`.
+- **Zbb:** `andn`, `orn`, `xnor`, `min`, `minu`, `max`, `maxu`, `rol`, `ror`, `rori`, `clz`,
+  `ctz`, `cpop`, their 32-bit forms, `sext.b`, `sext.h`, `zext.h`, `orc.b` and `rev8`.
+- A state gives the vector registers, `vl` and `vtype` (see "A state"). A step's `changed`
+  names no vector register. Nothing can change them from the page.
+- `tests/qemu/compare.mjs` compares all of these with QEMU, the vector registers included. The engine tests check
+  that illegal encodings stop the program.
+- The device tree names `v`, so Linux's `AT_HWCAP` and `riscv_hwprobe` say that the processor has the whole vector
+  extension. A library that chooses vector code from them, such as one with a vector `strlen`, may use an instruction
+  that is not here and stop with signal 4. musl, the C library of the machine, does not.
+
 ## Limits
 
 | What | Limit |
@@ -399,7 +425,7 @@ members of a `VM`. A test checks the list.
 | `input`, `endInput`, `interrupt` | Type into the program, end its input, send it Ctrl+C |
 | `abandon` | End a program that has not ended |
 | `breathe`, `halt`, `hurry` | Let the page's messages in; when `halt` is true, throw `Stopped`; when `hurry` is true, `follow` gives `running` at once |
-| `pc`, `reg`, `regs`, `setReg`, `fregs`, `fflags` | Read and set registers; read the floating point registers and flags |
+| `pc`, `reg`, `regs`, `setReg`, `fregs`, `fflags`, `vectors` | Read and set registers; read the floating point registers and flags, and the vector registers with `vl` and `vtype` (`null` while vectors are off) |
 | `paused`, `read`, `poke` | Whether the program is at an instruction; its memory. With `map`, `read` lets Linux put the page there first |
 | `live`, `end`, `out`, `text`, `cut` | Whether a program is there, how it ended, what it printed (`out` as bytes) |
 | `restore` | Go back to the saved machine |

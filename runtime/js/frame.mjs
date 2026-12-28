@@ -260,7 +260,8 @@ export const totals = (manifest) => ({files: manifest.files.length,
 // - network: the event {event: 'network', state, path} while files do not come.
 // - files: build from several files, with `file` beside each line, and inspect;
 // - floats: the floating point registers in a state.
-export const FEATURES = Object.freeze(['assembly', 'console', 'interrupt', 'network', 'memory', 'files', 'floats']);
+// - vectors: the vector registers, vl and vtype in a state, and the vector and Zbb instructions.
+export const FEATURES = Object.freeze(['assembly', 'console', 'interrupt', 'network', 'memory', 'files', 'floats', 'vectors']);
 // The commands that go to the machine as they are. INTERFACE.md describes them.
 const MACHINE = ['build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'read', 'interrupt'];
 

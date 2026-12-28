@@ -240,6 +240,15 @@ export class VM {
   reg(i) { return this.M.HEAPU64[(this.M._rv_regs() >> 3) + i]; }
   fregs() { const at = this.M._rv_fregs() >> 3; return Array.from(this.M.HEAPU64.subarray(at, at + 32)); }
   fflags() { return this.M._rv_fflags(); }
+  // The vector registers v0 to v31, each as its bytes, with vl and vtype. Null while vectors are
+  // off (mstatus.VS is 0): the program has not used a vector instruction yet, and what the
+  // registers hold is not its own.
+  vectors() {
+    const csr = this.M._rv_vcsrs() >> 3, [vl, vtype, , vlenb, , vs] = this.M.HEAPU64.subarray(csr, csr + 6);
+    if (!vs) return {vregs: null, vl: null, vtype: null};
+    const at = this.M._rv_vregs(), size = Number(vlenb);
+    return {vregs: Array.from({length: 32}, (_, i) => this.M.HEAPU8.slice(at + i * size, at + (i + 1) * size)), vl: Number(vl), vtype};
+  }
   setReg(i, value) { if (i) this.M.HEAPU64[(this.M._rv_regs() >> 3) + i] = BigInt.asUintN(64, BigInt(value)); }
   // The program's memory, while it is paused at an instruction. map: Linux may still have to
   // put a page there, as it does at a program's first use. Only for an address that is known

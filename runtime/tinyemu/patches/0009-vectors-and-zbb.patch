@@ -1,0 +1,776 @@
+Add a part of the vector extension and the bit operations of Zbb
+
+Vectors of 128 bits, as the RISC-V vector extension 1.0 says: the registers and CSRs,
+mstatus.VS, V in misa, vsetvli, vsetivli and vsetvl, loads and stores that are
+unit-stride, strided, of a mask and of whole registers, and the integer instructions
+that riscv_vector.h lists. Every other vector instruction stays illegal. Places past vl
+and those that a mask leaves out keep what they held. Linux saves and restores the
+registers with e8 and m8, so groups of up to 8 registers work.
+
+Zbb: andn, orn, xnor, min, minu, max, maxu, rol, ror, rori, clz, ctz, cpop, their
+32-bit forms, sext.b, sext.h, zext.h, orc.b and rev8. The device tree's riscv,isa
+names v and _zbb.
+
+Licence: MIT, like the files it changes. riscv_vector.h is new, under MIT too.
+---
+diff --git a/riscv_cpu.c b/riscv_cpu.c
+index e945590..87b6b4f 100644
+--- a/riscv_cpu.c
++++ b/riscv_cpu.c
+@@ -58,6 +58,7 @@
+ static RISCVCPUState riscv_cpu_global_state;
+ #endif
+ uint64_t rv_rdtime(void);
++#include "riscv_vector.h"
+ #ifdef USE_GLOBAL_VARIABLES
+ #define code_ptr s->__code_ptr
+ #define code_end s->__code_end
+@@ -630,7 +631,7 @@ static void glue(riscv_cpu_flush_tlb_write_range_ram,
+ #define SSTATUS_MASK0 (MSTATUS_UIE | MSTATUS_SIE |       \
+                       MSTATUS_UPIE | MSTATUS_SPIE |     \
+                       MSTATUS_SPP | \
+-                      MSTATUS_FS | MSTATUS_XS | \
++                      MSTATUS_FS | MSTATUS_XS | MSTATUS_VS | \
+                       MSTATUS_SUM | MSTATUS_MXR)
+ #if MAX_XLEN >= 64
+ #define SSTATUS_MASK (SSTATUS_MASK0 | MSTATUS_UXL_MASK)
+@@ -642,7 +643,7 @@ static void glue(riscv_cpu_flush_tlb_write_range_ram,
+ #define MSTATUS_MASK (MSTATUS_UIE | MSTATUS_SIE | MSTATUS_MIE |      \
+                       MSTATUS_UPIE | MSTATUS_SPIE | MSTATUS_MPIE |    \
+                       MSTATUS_SPP | MSTATUS_MPP | \
+-                      MSTATUS_FS | \
++                      MSTATUS_FS | MSTATUS_VS | \
+                       MSTATUS_MPRV | MSTATUS_SUM | MSTATUS_MXR)
+ 
+ /* cycle and insn counters */
+@@ -653,9 +654,9 @@ static target_ulong get_mstatus(RISCVCPUState *s, target_ulong mask)
+ {
+     target_ulong val;
+     BOOL sd;
+-    val = s->mstatus | (s->fs << MSTATUS_FS_SHIFT);
++    val = s->mstatus | (s->fs << MSTATUS_FS_SHIFT) | ((target_ulong)vu.vs << MSTATUS_VS_SHIFT);
+     val &= mask;
+-    sd = ((val & MSTATUS_FS) == MSTATUS_FS) |
++    sd = ((val & MSTATUS_FS) == MSTATUS_FS) | ((val & MSTATUS_VS) == MSTATUS_VS) |
+         ((val & MSTATUS_XS) == MSTATUS_XS);
+     if (sd)
+         val |= (target_ulong)1 << (s->cur_xlen - 1);
+@@ -683,8 +684,9 @@ static void set_mstatus(RISCVCPUState *s, target_ulong val)
+         tlb_flush_all(s);
+     }
+     s->fs = (val >> MSTATUS_FS_SHIFT) & 3;
++    vu.vs = (val >> MSTATUS_VS_SHIFT) & 3;
+ 
+-    mask = MSTATUS_MASK & ~MSTATUS_FS;
++    mask = MSTATUS_MASK & ~(MSTATUS_FS | MSTATUS_VS);
+ #if MAX_XLEN >= 64
+     {
+         int uxl, sxl;
+@@ -710,6 +712,12 @@ static int csr_read(RISCVCPUState *s, target_ulong *pval, uint32_t csr,
+         return -1; /* read-only CSR */
+     if (s->priv < ((csr >> 8) & 3))
+         return -1; /* not enough priviledge */
++    if (v_is_csr(csr)) {
++        if (v_csr_read(csr, &val))
++            return -1;
++        *pval = val;
++        return 0;
++    }
+     
+     switch(csr) {
+ #if FLEN > 0
+@@ -893,6 +901,8 @@ static int csr_write(RISCVCPUState *s, uint32_t csr, target_ulong val)
+     print_target_ulong(val);
+     printf("\n");
+ #endif
++    if (v_is_csr(csr))
++        return v_csr_write(csr, val);
+     switch(csr) {
+ #if FLEN > 0
+     case 0x001: /* fflags */
+@@ -1316,7 +1326,7 @@ static RISCVCPUState *glue(riscv_cpu_init, MAX_XLEN)(PhysMemoryMap *mem_map)
+     s->mxl = get_base_from_xlen(MAX_XLEN);
+     s->mstatus = ((uint64_t)s->mxl << MSTATUS_UXL_SHIFT) |
+         ((uint64_t)s->mxl << MSTATUS_SXL_SHIFT);
+-    s->misa |= MCPUID_SUPER | MCPUID_USER | MCPUID_I | MCPUID_M | MCPUID_A;
++    s->misa |= MCPUID_SUPER | MCPUID_USER | MCPUID_I | MCPUID_M | MCPUID_A | MCPUID_V;
+ #if FLEN >= 32
+     s->misa |= MCPUID_F;
+ #endif
+diff --git a/riscv_cpu_priv.h b/riscv_cpu_priv.h
+index 9810e58..e7b0025 100644
+--- a/riscv_cpu_priv.h
++++ b/riscv_cpu_priv.h
+@@ -142,6 +142,7 @@ typedef uint128_t mem_uint_t;
+ #define MCPUID_D       (1 << ('D' - 'A'))
+ #define MCPUID_Q       (1 << ('Q' - 'A'))
+ #define MCPUID_C       (1 << ('C' - 'A'))
++#define MCPUID_V       (1 << ('V' - 'A'))
+ 
+ /* mstatus CSR */
+ 
+@@ -150,6 +151,7 @@ typedef uint128_t mem_uint_t;
+ #define MSTATUS_SPP_SHIFT 8
+ #define MSTATUS_MPP_SHIFT 11
+ #define MSTATUS_FS_SHIFT 13
++#define MSTATUS_VS_SHIFT 9
+ #define MSTATUS_UXL_SHIFT 32
+ #define MSTATUS_SXL_SHIFT 34
+ 
+@@ -165,6 +167,7 @@ typedef uint128_t mem_uint_t;
+ #define MSTATUS_HPP (3 << 9)
+ #define MSTATUS_MPP (3 << MSTATUS_MPP_SHIFT)
+ #define MSTATUS_FS (3 << MSTATUS_FS_SHIFT)
++#define MSTATUS_VS (3 << MSTATUS_VS_SHIFT) /* the bits of the old HPP field */
+ #define MSTATUS_XS (3 << 15)
+ #define MSTATUS_MPRV (1 << 17)
+ #define MSTATUS_SUM (1 << 18)
+diff --git a/riscv_cpu_template.h b/riscv_cpu_template.h
+index 794a4d1..f995489 100644
+--- a/riscv_cpu_template.h
++++ b/riscv_cpu_template.h
+@@ -953,6 +953,13 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+             }
+             NEXT_INSN;
+         case 0x13:
++#if XLEN == 64
++            if (zbb_op(insn, s->reg[rs1], s->reg[rs2], &val)) {
++                if (rd != 0)
++                    s->reg[rd] = val;
++                NEXT_INSN;
++            }
++#endif
+             funct3 = (insn >> 12) & 7;
+             imm = (int32_t)insn >> 20;
+             switch(funct3) {
+@@ -994,6 +1001,13 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+             NEXT_INSN;
+ #if XLEN >= 64
+         case 0x1b:/* OP-IMM-32 */
++#if XLEN == 64
++            if (zbb_op(insn, s->reg[rs1], s->reg[rs2], &val)) {
++                if (rd != 0)
++                    s->reg[rd] = val;
++                NEXT_INSN;
++            }
++#endif
+             funct3 = (insn >> 12) & 7;
+             imm = (int32_t)insn >> 20;
+             val = s->reg[rs1];
+@@ -1051,6 +1065,13 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+             NEXT_INSN;
+ #endif
+         case 0x33:
++#if XLEN == 64
++            if (zbb_op(insn, s->reg[rs1], s->reg[rs2], &val)) {
++                if (rd != 0)
++                    s->reg[rd] = val;
++                NEXT_INSN;
++            }
++#endif
+             imm = insn >> 25;
+             val = s->reg[rs1];
+             val2 = s->reg[rs2];
+@@ -1128,6 +1149,13 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+             NEXT_INSN;
+ #if XLEN >= 64
+         case 0x3b: /* OP-32 */
++#if XLEN == 64
++            if (zbb_op(insn, s->reg[rs1], s->reg[rs2], &val)) {
++                if (rd != 0)
++                    s->reg[rd] = val;
++                NEXT_INSN;
++            }
++#endif
+             imm = insn >> 25;
+             val = s->reg[rs1];
+             val2 = s->reg[rs2];
+@@ -1493,6 +1521,16 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+ #if FLEN > 0
+             /* FPU */
+         case 0x07: /* fp load */
++            if (((insn >> 12) & 7) == 0 || ((insn >> 12) & 7) >= 5) {
++                /* a vector load */
++                if (vu.vs == 0)
++                    goto illegal_insn;
++                switch (v_memory(s, insn, 0)) {
++                case V_ILLEGAL: goto illegal_insn;
++                case V_FAULT: goto mmu_exception;
++                }
++                NEXT_INSN;
++            }
+             if (s->fs == 0)
+                 goto illegal_insn;
+             funct3 = (insn >> 12) & 7;
+@@ -1533,6 +1571,16 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+             s->fs = 3;
+             NEXT_INSN;
+         case 0x27: /* fp store */
++            if (((insn >> 12) & 7) == 0 || ((insn >> 12) & 7) >= 5) {
++                /* a vector store */
++                if (vu.vs == 0)
++                    goto illegal_insn;
++                switch (v_memory(s, insn, 1)) {
++                case V_ILLEGAL: goto illegal_insn;
++                case V_FAULT: goto mmu_exception;
++                }
++                NEXT_INSN;
++            }
+             if (s->fs == 0)
+                 goto illegal_insn;
+             funct3 = (insn >> 12) & 7;
+@@ -1560,6 +1608,12 @@ static void no_inline glue(riscv_cpu_interp_x, XLEN)(RISCVCPUState *s,
+                 goto illegal_insn;
+             }
+             NEXT_INSN;
++        case 0x57: /* OP-V: vector arithmetic and vsetvl */
++            if (vu.vs == 0)
++                goto illegal_insn;
++            if (v_arith(s, insn) != V_OK)
++                goto illegal_insn;
++            NEXT_INSN;
+         case 0x43: /* fmadd */
+             if (s->fs == 0)
+                 goto illegal_insn;
+diff --git a/riscv_machine.c b/riscv_machine.c
+index e5845e9..43dafc3 100644
+--- a/riscv_machine.c
++++ b/riscv_machine.c
+@@ -635,6 +635,7 @@ static int riscv_build_fdt(RISCVMachine *m, uint8_t *dst,
+         if (misa & (1 << i))
+             *q++ = 'a' + i;
+     }
++    q += sprintf(q, "_zbb"); /* the bit operations of Zbb */
+     *q = '\0';
+     fdt_prop_str(s, "riscv,isa", isa_string);
+     
+diff --git a/riscv_vector.h b/riscv_vector.h
+new file mode 100644
+index 0000000..b4fb786
+--- /dev/null
++++ b/riscv_vector.h
+@@ -0,0 +1,524 @@
++/* SPDX-License-Identifier: MIT
++ * Copyright (c) 2026, the copyright holder named in LICENSE
++ *
++ * A part of the RISC-V vector extension 1.0 for TinyEMU, with vectors of VLEN bits.
++ *
++ * What it has: the vector registers and CSRs; vsetvli, vsetivli and vsetvl, with
++ * elements of 8 to 64 bits and groups of 1/8 to 8 registers; loads and stores that are
++ * unit-stride, strided, of a mask and of whole registers; the integer instructions
++ * that add, subtract, compare, shift, take the smaller or larger, merge and move; the
++ * integer reductions; multiplication; and the mask instructions that count and combine.
++ * Every other vector instruction is illegal, as on a processor without it.
++ *
++ * Places past vl, and those that a mask leaves out, keep what they held: the
++ * "undisturbed" policy, which a processor may also use where ta or ma allows more.
++ * vstart works as the specification says, so a page fault in a load or store resumes
++ * at the element that faulted.
++ */
++
++#define VLEN 128
++#define VLENB (VLEN / 8)
++
++/* The vector unit's state. It is not in RISCVCPUState, so the layout that the rest
++   of TinyEMU and the page read stays as it was. One hart. */
++static struct {
++    uint8_t v[32][VLENB];
++    uint64_t vl, vtype, vstart;
++    uint8_t vxrm, vxsat;
++    uint8_t vs; /* the VS field of mstatus: 0 off, 1 initial, 2 clean, 3 dirty */
++} vu = { .vtype = (uint64_t)1 << 63 };
++
++#define VTYPE_VILL ((uint64_t)1 << 63)
++
++/* The field of vtype, decoded. lmul8 is 8 times LMUL: 1 for 1/8, 8 for 1, 64 for 8. */
++static inline int v_sew(void) { return 8 << ((vu.vtype >> 3) & 7); }
++static inline int v_lmul8(uint64_t vtype)
++{
++    static const int8_t t[8] = { 8, 16, 32, 64, 0, 1, 2, 4 };
++    return t[vtype & 7];
++}
++/* The number of registers in a group: 1 for a fractional LMUL. */
++static inline int v_regs(void) { int l = v_lmul8(vu.vtype); return l <= 8 ? 1 : l / 8; }
++static inline uint64_t v_vlmax(uint64_t vtype)
++{
++    int sew = 8 << ((vtype >> 3) & 7), l = v_lmul8(vtype);
++    return (uint64_t)VLEN * l / 8 / sew;
++}
++/* vtype is legal: a known SEW and LMUL, no reserved bit set, and a group of at least one
++   element: SEW <= LMUL * VLEN. The specification asks only for SEW <= LMUL * ELEN (64) and
++   leaves the rest to the processor; QEMU allows the same as here. */
++static int v_vtype_ok(uint64_t vtype)
++{
++    int vsew = (vtype >> 3) & 7, l = v_lmul8(vtype);
++    if (vtype >> 8) return 0;
++    if (vsew > 3 || l == 0) return 0;
++    if ((8 << vsew) * 8 > l * VLEN) return 0;
++    return 1;
++}
++
++/* An element of a register group: the group starts at register r, and element i has
++   eew bits. The registers of a group lie one after the other. */
++static inline uint8_t *v_at(int r, uint64_t i, int eew)
++{
++    return &vu.v[0][0] + r * VLENB + i * (eew / 8);
++}
++static inline uint64_t v_get(int r, uint64_t i, int eew)
++{
++    uint8_t *p = v_at(r, i, eew);
++    switch (eew) {
++    case 8: return p[0];
++    case 16: return p[0] | (uint64_t)p[1] << 8;
++    case 32: return p[0] | (uint64_t)p[1] << 8 | (uint64_t)p[2] << 16 | (uint64_t)p[3] << 24;
++    default: { uint64_t x = 0; int k; for (k = 7; k >= 0; k--) x = x << 8 | p[k]; return x; }
++    }
++}
++static inline void v_set(int r, uint64_t i, int eew, uint64_t x)
++{
++    uint8_t *p = v_at(r, i, eew);
++    int k;
++    for (k = 0; k < eew / 8; k++) { p[k] = x; x >>= 8; }
++}
++/* Signed value of an element. */
++static inline int64_t v_sext(uint64_t x, int eew)
++{
++    return eew == 64 ? (int64_t)x : (int64_t)(x << (64 - eew)) >> (64 - eew);
++}
++static inline uint64_t v_trunc(uint64_t x, int eew)
++{
++    return eew == 64 ? x : x & (((uint64_t)1 << eew) - 1);
++}
++/* Bit i of the mask register r. */
++static inline int v_bit(int r, uint64_t i) { return (vu.v[r][i / 8] >> (i % 8)) & 1; }
++static inline void v_setbit(int r, uint64_t i, int b)
++{
++    if (b) vu.v[r][i / 8] |= 1 << (i % 8); else vu.v[r][i / 8] &= ~(1 << (i % 8));
++}
++/* Element i is active: unmasked, or its bit in v0 is 1. */
++static inline int v_active(int vm, uint64_t i) { return vm || v_bit(0, i); }
++
++/* A register number is the start of a group of n registers. */
++static inline int v_aligned(int r, int n) { return (r & (n - 1)) == 0; }
++
++/* The results: 0 done, 1 illegal instruction, 2 memory exception (pending_exception set). */
++enum { V_OK = 0, V_ILLEGAL = 1, V_FAULT = 2 };
++
++static int v_load_elem(RISCVCPUState *s, target_ulong addr, int eew, uint64_t *x)
++{
++    switch (eew) {
++    case 8: { uint8_t r; if (target_read_u8(s, &r, addr)) return 1; *x = r; return 0; }
++    case 16: { uint16_t r; if (target_read_u16(s, &r, addr)) return 1; *x = r; return 0; }
++    case 32: { uint32_t r; if (target_read_u32(s, &r, addr)) return 1; *x = r; return 0; }
++    default: { uint64_t r; if (target_read_u64(s, &r, addr)) return 1; *x = r; return 0; }
++    }
++}
++static int v_store_elem(RISCVCPUState *s, target_ulong addr, int eew, uint64_t x)
++{
++    switch (eew) {
++    case 8: return target_write_u8(s, addr, x);
++    case 16: return target_write_u16(s, addr, x);
++    case 32: return target_write_u32(s, addr, x);
++    default: return target_write_u64(s, addr, x);
++    }
++}
++
++/* vmul (0x25), vmulh (0x27) and vmulhu (0x24): the lower or upper SEW bits of the product. */
++static uint64_t v_mul(int f6, uint64_t a, uint64_t b, int sew)
++{
++    if (f6 == 0x25) return v_trunc(a * b, sew);
++    if (f6 == 0x24) return v_trunc((uint64_t)(((unsigned __int128)v_trunc(a, sew) * v_trunc(b, sew)) >> sew), sew);
++    return v_trunc((uint64_t)(((__int128)v_sext(a, sew) * v_sext(b, sew)) >> sew), sew);
++}
++
++/* vsetvli, vsetivli and vsetvl. */
++static int v_config(RISCVCPUState *s, uint32_t insn)
++{
++    int rd = (insn >> 7) & 31, rs1 = (insn >> 15) & 31;
++    uint64_t vtype, avl, vlmax;
++    if ((insn >> 31) == 0) vtype = (insn >> 20) & 0x7ff;            /* vsetvli */
++    else if ((insn >> 30) == 3) vtype = (insn >> 20) & 0x3ff;       /* vsetivli */
++    else if ((insn >> 25) == 0x40) vtype = s->reg[(insn >> 20) & 31]; /* vsetvl */
++    else return V_ILLEGAL;
++    if ((insn >> 30) == 3) avl = rs1;                               /* an immediate */
++    else if (rs1 != 0) avl = s->reg[rs1];
++    else if (rd != 0) avl = (uint64_t)-1;                           /* the largest */
++    else avl = vu.vl;                                               /* keep vl */
++    if (!v_vtype_ok(vtype)) {
++        vu.vtype = VTYPE_VILL; vu.vl = 0;
++    } else {
++        vlmax = v_vlmax(vtype);
++        vu.vtype = vtype;
++        vu.vl = avl < vlmax ? avl : vlmax;
++    }
++    vu.vstart = 0;
++    if (rd != 0) s->reg[rd] = vu.vl;
++    vu.vs = 3;
++    return V_OK;
++}
++
++/* Loads (store = 0) and stores (store = 1): opcode 0x07 and 0x27 with a vector width. */
++static int v_memory(RISCVCPUState *s, uint32_t insn, int store)
++{
++    int vd = (insn >> 7) & 31, rs1 = (insn >> 15) & 31, rs2 = (insn >> 20) & 31;
++    int width = (insn >> 12) & 7, vm = (insn >> 25) & 1, mop = (insn >> 26) & 3;
++    int mew = (insn >> 28) & 1, nf = (insn >> 29) & 7, eew, emul8, n;
++    target_ulong base = s->reg[rs1], addr;
++    int64_t stride;
++    uint64_t i, evl, x;
++
++    if (vu.vtype & VTYPE_VILL && !(mop == 0 && (rs2 == 8))) return V_ILLEGAL;
++    if (mew) return V_ILLEGAL;
++    switch (width) {
++    case 0: eew = 8; break;
++    case 5: eew = 16; break;
++    case 6: eew = 32; break;
++    case 7: eew = 64; break;
++    default: return V_ILLEGAL;
++    }
++    if (mop == 0 && rs2 == 8) {
++        /* Whole registers: vl<n>re<eew>.v and vs<n>r.v. nf + 1 registers, 1, 2, 4 or 8. */
++        n = nf + 1;
++        if (n != 1 && n != 2 && n != 4 && n != 8) return V_ILLEGAL;
++        if (store && eew != 8) return V_ILLEGAL;
++        if (!vm || !v_aligned(vd, n)) return V_ILLEGAL;
++        evl = (uint64_t)n * VLENB / (eew / 8);
++        for (i = vu.vstart; i < evl; i++) {
++            addr = base + i * (eew / 8);
++            if (store) {
++                if (v_store_elem(s, addr, eew, v_get(vd, i, eew))) goto fault;
++            } else {
++                if (v_load_elem(s, addr, eew, &x)) goto fault;
++                v_set(vd, i, eew, x);
++            }
++        }
++        goto done;
++    }
++    if (nf != 0) return V_ILLEGAL;                  /* segments are not here */
++    if (mop == 0 && rs2 == 0xb) {
++        /* A mask: vlm.v and vsm.v. ceil(vl / 8) bytes. */
++        if (eew != 8 || !vm) return V_ILLEGAL;
++        evl = (vu.vl + 7) / 8;
++        for (i = vu.vstart; i < evl; i++) {
++            addr = base + i;
++            if (store) {
++                if (v_store_elem(s, addr, 8, vu.v[vd][i])) goto fault;
++            } else {
++                if (v_load_elem(s, addr, 8, &x)) goto fault;
++                vu.v[vd][i] = x;
++            }
++        }
++        goto done;
++    }
++    if (mop == 0 && rs2 != 0) return V_ILLEGAL;     /* fault-only-first and others */
++    if (mop == 1 || mop == 3) return V_ILLEGAL;     /* indexed */
++    /* Unit-stride (mop 0) or strided (mop 2). EMUL = EEW / SEW * LMUL. */
++    emul8 = (int)((int64_t)eew * v_lmul8(vu.vtype) / v_sew());
++    if (emul8 < 1 || emul8 > 64) return V_ILLEGAL;
++    n = emul8 <= 8 ? 1 : emul8 / 8;
++    if (!v_aligned(vd, n)) return V_ILLEGAL;
++    if (!store && !vm && vd == 0) return V_ILLEGAL;
++    stride = mop == 2 ? (int64_t)s->reg[rs2] : eew / 8;
++    for (i = vu.vstart; i < vu.vl; i++) {
++        if (!v_active(vm, i)) continue;
++        addr = base + (target_ulong)((int64_t)i * stride);
++        if (store) {
++            if (v_store_elem(s, addr, eew, v_get(vd, i, eew))) goto fault;
++        } else {
++            if (v_load_elem(s, addr, eew, &x)) goto fault;
++            v_set(vd, i, eew, x);
++        }
++    }
++ done:
++    vu.vstart = 0;
++    if (!store) vu.vs = 3;
++    return V_OK;
++ fault:
++    vu.vstart = i;
++    vu.vs = 3;
++    return V_FAULT;
++}
++
++/* The arithmetic of OP-V (opcode 0x57), funct3 0 to 6. */
++static int v_arith(RISCVCPUState *s, uint32_t insn)
++{
++    int vd = (insn >> 7) & 31, f3 = (insn >> 12) & 7, rs1 = (insn >> 15) & 31;
++    int vs2 = (insn >> 20) & 31, vm = (insn >> 25) & 1, f6 = insn >> 26;
++    int sew, n;
++    uint64_t i, vl = vu.vl, a, b, r = 0;
++    int64_t sa, sb;
++
++    if (f3 == 7) return v_config(s, insn);
++    if (vu.vtype & VTYPE_VILL) return V_ILLEGAL;
++    if (f3 == 1 || f3 == 5) return V_ILLEGAL;        /* floating point is not here */
++    sew = v_sew(); n = v_regs();
++
++    if (f3 == 2) {                                   /* OPMVV */
++        if (f6 == 0x10) {
++            if (rs1 == 0) {                          /* vmv.x.s */
++                if (!vm) return V_ILLEGAL;
++                if ((insn >> 7 & 31) != 0) s->reg[vd] = v_sext(v_get(vs2, 0, sew), sew);
++                vu.vstart = 0;
++                return V_OK;
++            }
++            if (rs1 == 0x10 || rs1 == 0x11) {        /* vcpop.m, vfirst.m */
++                int64_t c = rs1 == 0x10 ? 0 : -1;
++                if (vu.vstart) return V_ILLEGAL;
++                for (i = 0; i < vl; i++)
++                    if (v_active(vm, i) && v_bit(vs2, i)) {
++                        if (rs1 == 0x10) c++; else { c = i; break; }
++                    }
++                if (vd) s->reg[vd] = c;
++                return V_OK;
++            }
++            return V_ILLEGAL;
++        }
++        if (f6 == 0x14 && rs1 == 0x11) {             /* vid.v */
++            if (vs2 != 0 || !v_aligned(vd, n) || (!vm && vd == 0)) return V_ILLEGAL;
++            for (i = vu.vstart; i < vl; i++) if (v_active(vm, i)) v_set(vd, i, sew, v_trunc(i, sew));
++            goto done;
++        }
++        if (f6 <= 0x07) {                            /* integer reductions */
++            if (vu.vstart || !v_aligned(vs2, n)) return V_ILLEGAL;
++            if (vl == 0) goto done;
++            r = v_get(rs1, 0, sew);
++            for (i = 0; i < vl; i++) {
++                if (!v_active(vm, i)) continue;
++                b = v_get(vs2, i, sew); sa = v_sext(r, sew); sb = v_sext(b, sew);
++                switch (f6) {
++                case 0: r = r + b; break;
++                case 1: r = r & b; break;
++                case 2: r = r | b; break;
++                case 3: r = r ^ b; break;
++                case 4: r = v_trunc(r, sew) < v_trunc(b, sew) ? r : b; break;
++                case 5: r = sa < sb ? r : b; break;
++                case 6: r = v_trunc(r, sew) > v_trunc(b, sew) ? r : b; break;
++                case 7: r = sa > sb ? r : b; break;
++                }
++            }
++            v_set(vd, 0, sew, v_trunc(r, sew));
++            goto done;
++        }
++        if (f6 >= 0x18 && f6 <= 0x1f) {              /* mask logical: vmandn ... vmxnor */
++            if (!vm || vu.vstart) return V_ILLEGAL;
++            for (i = 0; i < vl; i++) {
++                int x = v_bit(vs2, i), y = v_bit(rs1, i), z;
++                switch (f6) {
++                case 0x18: z = x & !y; break;   /* vmandn */
++                case 0x19: z = x & y; break;    /* vmand */
++                case 0x1a: z = x | y; break;    /* vmor */
++                case 0x1b: z = x ^ y; break;    /* vmxor */
++                case 0x1c: z = x | !y; break;   /* vmorn */
++                case 0x1d: z = !(x & y); break; /* vmnand */
++                case 0x1e: z = !(x | y); break; /* vmnor */
++                default: z = !(x ^ y); break;   /* vmxnor */
++                }
++                v_setbit(vd, i, z);
++            }
++            goto done;
++        }
++        if (f6 == 0x25 || f6 == 0x27 || f6 == 0x24) {/* vmul, vmulh, vmulhu */
++            if (!v_aligned(vd, n) || !v_aligned(vs2, n) || !v_aligned(rs1, n) || (!vm && vd == 0)) return V_ILLEGAL;
++            for (i = vu.vstart; i < vl; i++)
++                if (v_active(vm, i)) v_set(vd, i, sew, v_mul(f6, v_get(vs2, i, sew), v_get(rs1, i, sew), sew));
++            goto done;
++        }
++        return V_ILLEGAL;
++    }
++
++    if (f3 == 6) {                                   /* OPMVX */
++        if (f6 == 0x10) {                            /* vmv.s.x */
++            if (vs2 != 0 || !vm) return V_ILLEGAL;
++            if (vu.vstart < vl) v_set(vd, 0, sew, v_trunc(s->reg[rs1], sew));
++            goto done;
++        }
++        if (f6 == 0x25 || f6 == 0x27 || f6 == 0x24) {/* vmul.vx, vmulh.vx, vmulhu.vx */
++            if (!v_aligned(vd, n) || !v_aligned(vs2, n) || (!vm && vd == 0)) return V_ILLEGAL;
++            for (i = vu.vstart; i < vl; i++)
++                if (v_active(vm, i)) v_set(vd, i, sew, v_mul(f6, v_get(vs2, i, sew), s->reg[rs1], sew));
++            goto done;
++        }
++        return V_ILLEGAL;
++    }
++
++    /* OPIVV (0), OPIVI (3), OPIVX (4). The second operand: a register group, a 5-bit
++       signed immediate, or a scalar register. Shifts take the immediate unsigned. */
++    {
++        int shift = f6 >= 0x25 && f6 <= 0x29, mask_out = f6 >= 0x18 && f6 <= 0x1f;
++        uint64_t scalar = 0;
++        if (f3 == 3) scalar = shift ? (uint64_t)rs1 : (uint64_t)(int64_t)((int32_t)(rs1 << 27) >> 27);
++        else if (f3 == 4) scalar = s->reg[rs1];
++
++        if (f6 == 0x27 && f3 == 3) {                 /* vmv<n>r.v: whole registers */
++            int m = rs1 + 1, k;
++            if (!vm || (m != 1 && m != 2 && m != 4 && m != 8) || !v_aligned(vd, m) || !v_aligned(vs2, m)) return V_ILLEGAL;
++            /* vstart counts elements of SEW bits, so the copy starts at its byte. */
++            for (k = vu.vstart * (sew / 8); k < m * VLENB; k++) (&vu.v[vd][0])[k] = (&vu.v[vs2][0])[k];
++            goto done;
++        }
++        if (f6 == 0x17) {                            /* vmerge and vmv.v.* */
++            if (!v_aligned(vd, n) || (!vm && vd == 0)) return V_ILLEGAL;
++            if (vm && vs2 != 0) return V_ILLEGAL;
++            if (f3 == 0 && !v_aligned(rs1, n)) return V_ILLEGAL;
++            if (!vm && !v_aligned(vs2, n)) return V_ILLEGAL;
++            for (i = vu.vstart; i < vl; i++) {
++                b = f3 == 0 ? v_get(rs1, i, sew) : v_trunc(scalar, sew);
++                if (!vm && !v_bit(0, i)) b = v_get(vs2, i, sew);
++                v_set(vd, i, sew, b);
++            }
++            goto done;
++        }
++        switch (f6) {
++        case 0x00: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
++        case 0x09: case 0x0a: case 0x0b: case 0x25: case 0x28: case 0x29:
++        case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e: case 0x1f:
++            break;
++        default:
++            return V_ILLEGAL;
++        }
++        /* Which forms exist. */
++        if (f3 == 0 && (f6 == 0x03 || f6 == 0x1e || f6 == 0x1f)) return V_ILLEGAL; /* vrsub, vmsgtu, vmsgt: no .vv */
++        if (f3 == 3 && (f6 == 0x02 || f6 == 0x04 || f6 == 0x05 || f6 == 0x06 || f6 == 0x07 ||
++                        f6 == 0x1a || f6 == 0x1b)) return V_ILLEGAL;              /* no .vi */
++        if (!v_aligned(vs2, n) || (f3 == 0 && !v_aligned(rs1, n))) return V_ILLEGAL;
++        if (mask_out) {
++            /* A mask may only overlap a source group in its lowest register (as QEMU checks). */
++            if (vu.vstart) return V_ILLEGAL;
++            if (vd != vs2 && vd > vs2 && vd < vs2 + n) return V_ILLEGAL;
++            if (f3 == 0 && vd != rs1 && vd > rs1 && vd < rs1 + n) return V_ILLEGAL;
++        } else if (!v_aligned(vd, n) || (!vm && vd == 0)) return V_ILLEGAL;
++        for (i = vu.vstart; i < vl; i++) {
++            if (!v_active(vm, i)) continue;
++            a = v_get(vs2, i, sew);
++            b = f3 == 0 ? v_get(rs1, i, sew) : v_trunc(scalar, sew);
++            sa = v_sext(a, sew); sb = v_sext(b, sew);
++            switch (f6) {
++            case 0x00: r = a + b; break;                                 /* vadd */
++            case 0x02: r = a - b; break;                                 /* vsub */
++            case 0x03: r = b - a; break;                                 /* vrsub */
++            case 0x04: r = a < b ? a : b; break;                         /* vminu */
++            case 0x05: r = sa < sb ? a : b; break;                       /* vmin */
++            case 0x06: r = a > b ? a : b; break;                         /* vmaxu */
++            case 0x07: r = sa > sb ? a : b; break;                       /* vmax */
++            case 0x09: r = a & b; break;                                 /* vand */
++            case 0x0a: r = a | b; break;                                 /* vor */
++            case 0x0b: r = a ^ b; break;                                 /* vxor */
++            case 0x25: r = a << (b & (sew - 1)); break;                  /* vsll */
++            case 0x28: r = a >> (b & (sew - 1)); break;                  /* vsrl */
++            case 0x29: r = (uint64_t)(sa >> (b & (sew - 1))); break;     /* vsra */
++            case 0x18: r = a == b; break;                                /* vmseq */
++            case 0x19: r = a != b; break;                                /* vmsne */
++            case 0x1a: r = a < b; break;                                 /* vmsltu */
++            case 0x1b: r = sa < sb; break;                               /* vmslt */
++            case 0x1c: r = a <= b; break;                                /* vmsleu */
++            case 0x1d: r = sa <= sb; break;                              /* vmsle */
++            case 0x1e: r = a > b; break;                                 /* vmsgtu */
++            default: r = sa > sb; break;                                 /* vmsgt */
++            }
++            if (mask_out) v_setbit(vd, i, (int)r);
++            else v_set(vd, i, sew, v_trunc(r, sew));
++        }
++        goto done;
++    }
++ done:
++    vu.vstart = 0;
++    vu.vs = 3;
++    return V_OK;
++}
++
++/* The vector CSRs. They need VS on, as the floating point ones need FS. */
++static int v_csr_read(uint32_t csr, target_ulong *val)
++{
++    if (vu.vs == 0) return -1;
++    switch (csr) {
++    case 0x008: *val = vu.vstart; return 0;
++    case 0x009: *val = vu.vxsat; return 0;
++    case 0x00a: *val = vu.vxrm; return 0;
++    case 0x00f: *val = vu.vxsat | vu.vxrm << 1; return 0;
++    case 0xc20: *val = vu.vl; return 0;
++    case 0xc21: *val = vu.vtype; return 0;
++    case 0xc22: *val = VLENB; return 0;
++    }
++    return -1;
++}
++static int v_csr_write(uint32_t csr, target_ulong val)
++{
++    if (vu.vs == 0) return -1;
++    switch (csr) {
++    case 0x008: vu.vstart = val & (VLEN - 1); break;
++    case 0x009: vu.vxsat = val & 1; break;
++    case 0x00a: vu.vxrm = val & 3; break;
++    case 0x00f: vu.vxsat = val & 1; vu.vxrm = (val >> 1) & 3; break;
++    default: return -1;
++    }
++    vu.vs = 3;
++    return 0;
++}
++static inline int v_is_csr(uint32_t csr)
++{
++    return csr == 0x008 || csr == 0x009 || csr == 0x00a || csr == 0x00f ||
++        csr == 0xc20 || csr == 0xc21 || csr == 0xc22;
++}
++
++/* The bit operations of Zbb, on RV64. Returns 1 when insn is one of them, with the
++   result in *res, and 0 for any other instruction, which the caller then decodes. */
++static inline uint64_t zbb_ror(uint64_t x, int n, int bits)
++{
++    n &= bits - 1;
++    if (bits == 32) { uint32_t y = x; return (int32_t)(n ? (y >> n) | (y << (32 - n)) : y); }
++    return n ? (x >> n) | (x << (64 - n)) : x;
++}
++static int zbb_op(uint32_t insn, uint64_t a, uint64_t b, uint64_t *res)
++{
++    int opcode = insn & 0x7f, f3 = (insn >> 12) & 7, f7 = insn >> 25, imm = insn >> 20, k;
++    uint64_t r;
++    switch (opcode) {
++    case 0x33:
++        if (f7 == 0x20 && f3 == 7) { *res = a & ~b; return 1; }                 /* andn */
++        if (f7 == 0x20 && f3 == 6) { *res = a | ~b; return 1; }                 /* orn */
++        if (f7 == 0x20 && f3 == 4) { *res = ~(a ^ b); return 1; }               /* xnor */
++        if (f7 == 0x05 && f3 == 4) { *res = (int64_t)a < (int64_t)b ? a : b; return 1; } /* min */
++        if (f7 == 0x05 && f3 == 5) { *res = a < b ? a : b; return 1; }          /* minu */
++        if (f7 == 0x05 && f3 == 6) { *res = (int64_t)a > (int64_t)b ? a : b; return 1; } /* max */
++        if (f7 == 0x05 && f3 == 7) { *res = a > b ? a : b; return 1; }          /* maxu */
++        if (f7 == 0x30 && f3 == 1) { *res = zbb_ror(a, 64 - (b & 63), 64); return 1; } /* rol */
++        if (f7 == 0x30 && f3 == 5) { *res = zbb_ror(a, b & 63, 64); return 1; } /* ror */
++        return 0;
++    case 0x13:
++        if (f3 == 1) {
++            switch (imm) {
++            case 0x600: *res = a ? __builtin_clzll(a) : 64; return 1;          /* clz */
++            case 0x601: *res = a ? __builtin_ctzll(a) : 64; return 1;          /* ctz */
++            case 0x602: *res = __builtin_popcountll(a); return 1;              /* cpop */
++            case 0x604: *res = (int64_t)(int8_t)a; return 1;                   /* sext.b */
++            case 0x605: *res = (int64_t)(int16_t)a; return 1;                  /* sext.h */
++            }
++            return 0;
++        }
++        if (f3 == 5) {
++            if ((imm >> 6) == 0x18) { *res = zbb_ror(a, imm & 63, 64); return 1; } /* rori */
++            if (imm == 0x287) {                                                 /* orc.b */
++                for (r = 0, k = 0; k < 64; k += 8) if ((a >> k) & 0xff) r |= (uint64_t)0xff << k;
++                *res = r; return 1;
++            }
++            if (imm == 0x6b8) { *res = __builtin_bswap64(a); return 1; }        /* rev8 */
++        }
++        return 0;
++    case 0x1b:
++        if (f3 == 1) {
++            uint32_t w = a;
++            switch (imm) {
++            case 0x600: *res = w ? __builtin_clz(w) : 32; return 1;            /* clzw */
++            case 0x601: *res = w ? __builtin_ctz(w) : 32; return 1;            /* ctzw */
++            case 0x602: *res = __builtin_popcount(w); return 1;                /* cpopw */
++            }
++            return 0;
++        }
++        if (f3 == 5 && f7 == 0x30) { *res = zbb_ror(a, imm & 31, 32); return 1; } /* roriw */
++        return 0;
++    case 0x3b:
++        if (f7 == 0x30 && f3 == 1) { *res = zbb_ror(a, 32 - (b & 31), 32); return 1; } /* rolw */
++        if (f7 == 0x30 && f3 == 5) { *res = zbb_ror(a, b & 31, 32); return 1; } /* rorw */
++        if (f7 == 0x04 && f3 == 4 && ((insn >> 20) & 31) == 0) { *res = a & 0xffff; return 1; } /* zext.h */
++        return 0;
++    }
++    return 0;
++}

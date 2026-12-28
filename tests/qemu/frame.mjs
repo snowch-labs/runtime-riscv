@@ -89,7 +89,14 @@ ${each(28, 32, i => `  ld x${i}, ${i * 8}(sp)`)}
   ret
 
 finish:                         # print sums and detail as text, 16 hexadecimal digits a line
-  la s0, sums
+  la t0, count                  # but print nothing if a case was not counted: a store went
+  ld t1, 0(t0)                  # astray. The comparison then reports the program as not finished
+  li t2, ${cases.length}
+  beq t1, t2, 6f
+  li a0, 3
+  li a7, 93
+  ecall
+6: la s0, sums
   la s1, text
   li s2, ${cases.length + 65 + area}
 1: ld t0, 0(s0)

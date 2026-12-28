@@ -175,8 +175,8 @@ export class Engine {
     const at = this.code?.get(Number(pc));
     return this.built?.files ? {[key]: at?.line ?? 0, [key === 'line' ? 'file' : key + 'File']: at?.file ?? null} : {[key]: at?.line ?? 0};
   }
-  // The floating point registers, as 64-bit patterns, and the flags of fcsr.
-  floats() { return {fregs: this.vm.fregs(), fflags: this.vm.fflags()}; }
+  // The floating point registers, as 64-bit patterns, and the flags of fcsr; the vector registers, vl and vtype.
+  floats() { return {fregs: this.vm.fregs(), fflags: this.vm.fflags(), ...this.vm.vectors()}; }
   atExit() {
     return this.code.get(Number(this.vm.pc()))?.ecall && EXIT_CALLS.includes(this.vm.reg(17));
   }
@@ -198,7 +198,7 @@ export class Engine {
   output() { return this.loaded ? this.vm.text() : ''; }
   state(extra = {}) {
     const {vm} = this;
-    const over = this.lastFloats ?? {fregs: null, fflags: null};
+    const over = this.lastFloats ?? {fregs: null, fflags: null, vregs: null, vl: null, vtype: null};
     return {live: vm.live, ...this.where(vm.live ? vm.pc() : null), pc: vm.live ? vm.pc() : null, regs: vm.live ? vm.regs() : this.last,
       ...(vm.live ? this.floats() : over), out: this.output(), cut: this.loaded && vm.cut, end: vm.live ? null : vm.end, steps: this.steps, ...extra};
   }
