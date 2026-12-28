@@ -34,7 +34,7 @@ when it ends a request (below).
 | Name | Data | Reply |
 |---|---|---|
 | `start` | none | `load`, `restore`: times in milliseconds |
-| `build` | `source`, or `files` (see "Several files"); `inspect` | `ok`, `out`, `messages`, `code`, `labels`, and `objects` and `program` with `inspect`; when it fails, `stage` in place of `code` and `labels`: `assemble`, `link`, `size`, `memory` or `stopped` |
+| `build` | `source`, or `files` (see "Several files"); `inspect`; `machine`: `linux` if not given, `bare` or `pico2` (see "Without Linux") | `ok`, `out`, `messages`, `code`, `labels`, and `objects` and `program` with `inspect`, and `image` for `pico2`; when it fails, `stage` in place of `code` and `labels`: `assemble`, `link`, `size`, `memory` or `stopped` |
 | `run` | `limit` in milliseconds, 5000 if not given; `memory` | a state, with `memory` if asked |
 | `step` | `restart`: true to begin again | a state, after one instruction |
 | `trials` | `trials`; `limit` in milliseconds, 3000 if not given; `maxSteps`, 300,000 if not given; `memory` | a list of `regs`, `out`, `end`, `changed`, `steps`, `entry`, and `memory` if asked, one for each trial |
@@ -52,7 +52,8 @@ when it ends a request (below).
 
 `messages` is a list of `line`, `kind` and `text`, in the assembler's or linker's
 own words, and `file` when the program was built from `files`. One message is the runtime's own:
-a program that lies outside 0x10000 to 0x40000000 fails at `link` with "section ... is at ...".
+a program that lies outside 0x10000 to 0x40000000 fails at `link` with "section ... is at ...". A program for another
+`machine` has other limits: see "Without Linux".
 
 `code` is a list of the real instructions in the built program, in order: `address`,
 `line` in the source (and `file`, when the program was built from `files`), `word` (its 32 bits, as a number) and `text`. A short form such as
@@ -184,7 +185,7 @@ for the learner. Course and frame must have the same origin.
 | `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
 | `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
 
-`features` is `assembly`, `console`, `interrupt`, `network`, `memory`, `files`, `floats` and `vectors`. **Look there before using a
+`features` is `assembly`, `console`, `interrupt`, `network`, `memory`, `files`, `floats`, `vectors` and `bare`. **Look there before using a
 command,** and ignore fields that you do not know: a later version can have more of both.
 
 `start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
@@ -235,11 +236,13 @@ only then any other file.
 | `fregs`, `fflags` | the floating point registers `f0` to `f31` as their 64 bits, unsigned BigInt, and the flags of `fcsr` as a number. A single precision value is in the low 32 bits, with the upper 32 bits all 1. When the program is over: as `regs`, or `null` |
 | `vregs`, `vl`, `vtype` | the vector registers `v0` to `v31`, each a `Uint8Array` of its 16 bytes, lowest first; `vl` as a number; `vtype` as an unsigned BigInt. All three are `null` until the program has used a vector instruction. When the program is over: as `regs`, or `null`. See "Vectors and Zbb" |
 | `changed` | the numbers of the registers that the step changed (`step` only) |
+| `csrs` | a program without Linux only: `mstatus`, `mie`, `mip`, `mtvec`, `mepc`, `mcause`, `mtval`, `mscratch`, `mtime` and `mtimecmp`, each an unsigned BigInt. See "Without Linux" |
+| `trap` | a program without Linux only, and only when the step took a trap: `cause`, the low bits of `mcause`, and `interrupt`. A step that takes an interrupt runs no instruction: it goes to the handler |
 | `out`, `cut` | what the program printed; whether it was too long to keep |
-| `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}`. With `memory: true` beside the first two when Linux ran out of memory |
+| `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}`. With `memory: true` beside the first two when Linux ran out of memory. A program without Linux has no `signal`, and can also end with `{halted: true}`, `{fault}` or `{reset: true}` |
 | `memory` | the memory when it asked to exit (`run` only, and only if asked) |
 | `exited` | it asked to exit, and did not crash |
-| `crash` | after a crash: `line` (and `file`), `past` (it ran past its last instruction) and `address` |
+| `crash` | after a crash: `line` (and `file`), `past` (it ran past its last instruction) and `address`. Without Linux also `cause` and `value`: `mcause` and `mtval` |
 
 Every register but `sp` is 0 when a program starts. Linux leaves old values
 there; the runtime clears them.
@@ -389,6 +392,65 @@ line such as `.option arch, +v` or `.option arch, +zbb`.
   extension. A library that chooses vector code from them, such as one with a vector `strlen`, may use an instruction
   that is not here and stop with signal 4. musl, the C library of the machine, does not.
 
+## Without Linux
+
+Look for `bare` in `features` first. v0.1.0-rc.5 and earlier do not have it.
+
+`build` with `machine: 'bare'` makes a program for a machine without firmware or Linux, as for a small
+board. The tools are the same as for Linux. `run`, `step`, `trials` and `read` then run it in that machine,
+which is a second copy of the emulator, made at the first run. Linux is not touched.
+
+**The machine** has what QEMU's `virt` machine has at the same addresses, so a program for this machine
+runs on `qemu-system-riscv64 -M virt -bios none -kernel program`:
+
+| Address | What |
+|---|---|
+| 0x80000000 | memory, 1 MB. Every part of the program must lie here, or the build fails at `link`, with "section ... is at ...". Without a linker script, `ld` puts the code at 0x80000000 and a little more |
+| 0x02000000 | the CLINT: `mtimecmp` at 0x02004000 and `mtime` at 0x0200bff8, 8 bytes each. Only loads and stores of 4 or 8 bytes. `mtime` goes up by 1 for every 16 instructions, and a `wfi` moves it on to `mtimecmp`. `mtimecmp` starts at the largest number, so no timer interrupt comes until a program sets it |
+| 0x10000000 | a 16550 serial port, with registers of one byte. A byte written to register 0 is sent, and the page gets it as output |
+| 0x00100000 | the test device: a store of 0x5555 turns the machine off, and `end` is `{status: 0}`. 0x3333, with a number in the upper 16 bits, turns it off with that `status`. 0x7777 resets it: `{reset: true}` |
+
+- **A program starts** at its entry (`_start`), in machine mode, with every register 0, `sp` too. It sets
+  its own stack. `mtvec` is 0, so a fault has no handler yet.
+- **Memory that the file does not fill**, such as `.bss` and the stack, holds left-over bytes, as on a board
+  that was just switched on. They are the same on each run. A trial with `start: n` changes them, and fills
+  every register, `sp` too, with other numbers. So a program that does not clear `.bss` fails such a trial.
+  QEMU's loader clears `.bss`; a board does not.
+- **The serial port takes time.** It sends one byte in 10 ticks of `mtime` (160 instructions). Bit 5 of
+  register 5, the line status, is 1 when it can take the next byte. A byte that comes while it is busy goes in
+  the holding register. One more byte takes the place of the byte there, which is lost, as on a 16550 whose
+  FIFO is off. With bit 0 of register 2 set, the FIFO holds 16 bytes, and a byte that does not fit is lost.
+  QEMU's port is always ready. Nothing is ever received, and the port gives no interrupts.
+- **Timer interrupts** work as the privileged manual says: `mie` bit 7, `mstatus` bit 3 and `mtvec`. The
+  interrupt comes at the instruction where `mtime` reaches `mtimecmp`. `mtvec` has only the direct mode.
+  The CLINT has no software interrupts, and there is no PLIC.
+- **A load or store at an address with nothing there** is an access fault, as on QEMU.
+- **How a run ends,** in `end`: the test device gives `{status}` or `{reset: true}`, and `exited` is true for
+  `{status}`. `{halted: true}`: a `wfi` waits for an interrupt that cannot come. `{fault: cause}`: a trap that
+  was not an interrupt, while `mtvec` was 0 or at the handler's first instruction; `crash` says where. A
+  program that does none of these runs into the time limit, or `maxSteps` in a trial. A real board would
+  run on.
+- **A state** also has `csrs`, and a step that took a trap has `trap`. `regs` are those at the end, also after
+  a fault. `steps` after `run` is the number of instructions that ran.
+- `trials` counts the instructions in `steps`; `regs` and `memory` are those when the test device turned the
+  machine off, or `null`. `address` and `lines` are errors: such a program cannot be moved, and takes no input.
+  `open`, `check`, `type` and the others for typed input are errors too.
+- `read` works while a program is paused, and only in the memory at 0x80000000.
+
+**`machine: 'pico2'`** builds a program for the RISC-V cores of a Raspberry Pi Pico 2 (RP2350, Hazard3):
+RV32IMAC with Zicsr, Zifencei, Zba, Zbb, Zbs, Zbkb and Zcb. The cores also have Zcmp, which this assembler
+does not know. Every part must lie in its flash, from 0x10000000 up to 0x10400000, or in its SRAM, from
+0x20000000 up to 0x20082000. Without a linker script the code goes at 0x10000000. Such a program runs on the
+board, not here: `run`, `step` and `trials` are errors. The reply to `build` has `image`:
+
+| Field | Meaning |
+|---|---|
+| `entry` | the address of the first instruction |
+| `segments` | the parts that the file fills, in the order of their addresses: `name`, `address`, `load` (where the board keeps it: the script's `AT`, or `address`) and `bytes`, a `Uint8Array` |
+
+The page makes the file that the board takes, such as a UF2 file, from `image`. `labels`, `code`, `messages`
+and `inspect` work as for Linux, with 32-bit addresses.
+
 ## Limits
 
 | What | Limit |
@@ -429,3 +491,16 @@ members of a `VM`. A test checks the list.
 | `paused`, `read`, `poke` | Whether the program is at an instruction; its memory. With `map`, `read` lets Linux put the page there first |
 | `live`, `end`, `out`, `text`, `cut` | Whether a program is there, how it ended, what it printed (`out` as bytes) |
 | `restore` | Go back to the saved machine |
+
+## Another emulator without Linux
+
+For a program without Linux, the engine makes a `Bare` with `Bare.create(factory, options)` and uses only these members.
+
+| Member | What it must do |
+|---|---|
+| `load` | Fill the memory with left-over bytes from a seed, put the program's `image` there, and start again at its entry |
+| `run` | Up to n instructions. Then `live` is false when the program ended, and `end` says how |
+| `traps`, `csrs` | How many traps were taken; the machine's CSRs, `mtime`, `mtimecmp`, the instructions that ran and the test device's code |
+| `pc`, `reg`, `regs`, `setReg`, `fregs`, `fflags`, `vectors` | As for a `VM` |
+| `read`, `poke` | Its memory at 0x80000000 |
+| `live`, `end`, `text`, `cut` | Whether a program is there, how it ended, what the serial port sent |

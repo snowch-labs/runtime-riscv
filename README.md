@@ -52,7 +52,7 @@ No binary and no third-party archive is in git. They are release files.
 On Ubuntu 24.04, with Node 22:
 
 ```sh
-sudo apt-get install --no-install-recommends emscripten gcc-riscv64-linux-gnu qemu-user fakeroot cpio bc bison flex
+sudo apt-get install --no-install-recommends emscripten gcc-riscv64-linux-gnu qemu-user qemu-system-misc fakeroot cpio bc bison flex
 runtime/build.sh
 ```
 
@@ -74,6 +74,7 @@ runtime/tools/collect-source.sh          # gather the source files, check the li
 node --test tests/tree.test.mjs tests/engine.test.mjs tests/worker.test.mjs tests/frame.test.mjs
 python3 -B -m unittest discover -s tools/release
 node tests/qemu/compare.mjs
+node tests/qemu/bare.mjs                                       # needs qemu-system-riscv64
 npm ci --prefix tests/browser                                  # once
 runtime/tools/collect-source.sh own                            # needs a clean commit
 python3 -B tools/release/make.py folder out/runtime out/source v0.1.0-rc.5 "$(git rev-parse HEAD)" made
@@ -133,6 +134,17 @@ manual to see which one is wrong.
 
 To add a group, add an entry to `tests/qemu/groups.mjs` and a row above. A test
 checks that the two agree. Add the group before a lesson depends on it.
+
+### Without Linux
+
+`tests/qemu/bare.mjs` runs programs for the machine without Linux (`machine: 'bare'`, see
+INTERFACE.md) here and on `qemu-system-riscv64 -M virt -bios none`. Each program prints what it
+found on the serial port: registers after arithmetic, CSRs, and `mcause`, `mepc` and `mtval` after
+an `ecall`, an illegal instruction, load, store and fetch faults, and timer interrupts. The output
+and the status must be the same. Two things differ on purpose and are not compared: this serial port
+takes time to send a byte, and memory that the file does not fill holds left-over bytes, where
+QEMU's loader clears it. QEMU also runs a few instructions on after the test device turns it off,
+so each program waits there.
 
 ## For reviewers
 

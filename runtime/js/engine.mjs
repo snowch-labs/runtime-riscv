@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: MIT
 // What a lesson can ask of the machine: build a program, run it, type into it, step
 // it, and try it with changed register values. No page code here. Tests use it in Node.
-import {VM, REG, Stopped, OUTPUT_LIMIT} from './vm.mjs';
+import {VM, Bare, BARE_RAM, BARE_SIZE, REG, Stopped, OUTPUT_LIMIT} from './vm.mjs';
 
 const EXIT_CALLS = [93n, 94n];      // exit and exit_group
 const MAX_SOURCE = 48 * 1024;        // bytes of all source files together
 const MAX_FILES = 16;
 const LOWEST = 0x10000, HIGHEST = 0x40000000;   // where Linux in this machine can load a program
+// Where a program runs, and how it is built for that place:
+//   linux  a program for Linux in this machine;
+//   bare   a program for a machine without Linux, which the page runs too (see vm.mjs);
+//   pico2  a program for the RISC-V cores of a Raspberry Pi Pico 2. The page builds it, and a board runs it.
+// as and ld: the tools' options; at: where every part must lie; start: where ld puts the code without a script.
+const MACHINES = {
+  linux: {as: '-march=rv64g -mabi=lp64d', ld: '', at: [[LOWEST, HIGHEST]]},
+  bare: {as: '-march=rv64g -mabi=lp64d', ld: '--no-warn-rwx-segments', at: [[BARE_RAM, BARE_RAM + BARE_SIZE]], start: BARE_RAM, runs: true},
+  // Its Hazard3 cores also have Zcmp, which this assembler does not know. Flash of 4 MB and SRAM of 520 KB.
+  pico2: {as: '-march=rv32imac_zicsr_zifencei_zba_zbb_zbs_zbkb_zcb -mabi=ilp32', ld: '-m elf32lriscv --no-warn-rwx-segments',
+    at: [[0x10000000, 0x10400000], [0x20000000, 0x20082000]], start: 0x10000000},
+};
+const BARE_SLICE = 100000;                        // instructions of a bare program between looks at the clock
 // A file name: letters, digits, _ and -, then .s for assembly or .ld for the one linker script.
 const FILE_NAME = /^[A-Za-z_][\w-]{0,40}\.(s|ld)$/;
 const MAX_LINE = 1000;              // bytes in one typed line
@@ -33,7 +46,7 @@ export class Engine {
     const begin = now();
     const [wasm, packed] = await Promise.all([this.files.wasm(), this.files.packed()]);
     await this.sameVersion(wasm, packed);
-    this.packed = packed;
+    this.packed = packed; this.wasm = wasm;
     this.vm = await VM.create(this.files.factory, {...this.files.options, wasmBinary: wasm});
     const loaded = now();
     await this.restore();
@@ -86,14 +99,18 @@ export class Engine {
       if (!this.vm.halt) throw error;
       this.vm.halt = false;
       const reply = ended();
-      await this.finish(built);
+      // A bare program runs in its own machine. Linux was not touched.
+      if (built?.machine === 'bare') this.busy = false; else await this.finish(built);
       return reply;
     } finally { this.working = this.busy = false; this.vm.halt = false; }
   }
   // The answer is known. "stop" has nothing left to end while the machine gets ready again.
   async finish(built) { this.busy = false; await this.recover(built); }
-  async recover(built = this.built) { await this.restore(); if (built) await this.build({source: built.source, files: built.files}); }
-  needsProgram() { if (!this.built) throw Error('Build a program first. The last build failed or was stopped, or there was none.'); }
+  async recover(built = this.built) { await this.restore(); if (built) await this.build({source: built.source, files: built.files, machine: built.machine}); }
+  needsProgram() {
+    if (!this.built) throw Error('Build a program first. The last build failed or was stopped, or there was none.');
+    if (!MACHINES[this.built.machine].runs && this.built.machine !== 'linux') throw Error('A program for the Pico 2 runs on the board. The page can build it, but not run it.');
+  }
 
   // Go back to the saved machine. Also used when a program will not stop.
   async restore() {
@@ -105,10 +122,15 @@ export class Engine {
   }
 
   // source: one file. files: a list of {name, text}. inspect: also list what is in each object file and the program.
-  async build({source, files, inspect = false} = {}) {
+  // machine: 'bare' for a program that runs without Linux. See "Without Linux" in INTERFACE.md.
+  async build({source, files, inspect = false, machine = 'linux'} = {}) {
     let input;
     // A refused list is a failed build too: the old program is not what was asked for.
-    try { input = sources({source, files}); } catch (error) { this.built = this.session = this.pending = null; throw error; }
+    try {
+      if (!Object.hasOwn(MACHINES, machine)) throw Error(`machine must be ${Object.keys(MACHINES).join(', ')}.`);
+      input = sources({source, files});
+    } catch (error) { this.built = this.session = this.pending = null; throw error; }
+    input.machine = machine;
     return this.work(() => this.doBuild(input, inspect === true), () => ({ok: false, stage: 'stopped', messages: [], out: ''}), {keep: false});
   }
   async doBuild(input, inspect) {
@@ -122,24 +144,28 @@ export class Engine {
       // Each file of assembly on its own, as a real build does. Every file's errors are shown.
       let out = '', failed = false;
       for (const {name} of list.filter(isAssembly)) {
-        const as = await this.vm.run(`as -g -march=rv64g -mabi=lp64d -mno-relax -o ${object(name)} ${name}`);
+        const as = await this.vm.run(`as -g ${MACHINES[input.machine].as} -mno-relax -o ${object(name)} ${name}`);
         if (full(as)) return {ok: false, stage: 'memory', messages: [], out: out + as.out, ms: now() - begin};
         out += as.out; failed ||= as.status !== 0;
       }
       if (failed) return {ok: false, stage: 'assemble', messages: said(out), out, ms: now() - begin};
-      const {ld, ...place} = await this.link('program', input), {code, labels} = place;
+      const target = MACHINES[input.machine], own = input.machine !== 'linux';
+      const {ld, ...place} = await this.link('program', input, target.ld + (target.start && input.list.every(isAssembly) ? ` -Ttext-segment=0x${target.start.toString(16)}` : '')), {code, labels} = place;
       if (full(ld)) return {ok: false, stage: 'memory', messages: [], out: out + ld.out, ms: now() - begin};
       if (ld.status) return {ok: false, stage: 'link', messages: said(ld.out), out: out + ld.out, ms: now() - begin};
-      // A linker script can put a part where Linux cannot load a program.
-      const outside = place.parts.find(({address, size}) => size > 0 && address < LOWEST || size > 0 && address + size > HIGHEST);
+      // A linker script can put a part where Linux cannot load a program, or outside the memory of the machine without it.
+      const outside = place.parts.find(({address, size}) => size > 0 && !target.at.some(([low, high]) => address >= low && address + size <= high));
       if (outside) {
-        const text = `section ${outside.name} is at 0x${outside.address.toString(16)}: a program must lie from 0x${LOWEST.toString(16)} up to 0x${HIGHEST.toString(16)}`;
+        const where = target.at.map(([low, high]) => `from 0x${low.toString(16)} up to 0x${high.toString(16)}`).join(' or ');
+        const text = `section ${outside.name} is at 0x${outside.address.toString(16)}: a program ${{linux: '', bare: 'without Linux ', pico2: 'for the Pico 2 '}[input.machine]}must lie ${where}`;
         return {ok: false, stage: 'link', messages: [{line: 0, ...(input.single ? {} : {file: input.list.find(one => !isAssembly(one))?.name ?? null}), kind: 'error', text}], out: out + ld.out + text + '\n', ms: now() - begin};
       }
-      this.built = {...input.request, ...place};
+      const bytes = own ? await this.image(place.parts) : undefined;
+      this.built = {...input.request, machine: input.machine, ...place, ...(bytes && {image: bytes})};
       const objects = inspect ? await this.inspect(input) : undefined;
       return {ok: true, messages: said(out + ld.out), out: out + ld.out, ms: now() - begin,
         code: Array.from(code, ([address, {line, file, word, text}]) => ({address, line, ...(single ? {} : {file}), word, text})), labels,
+        ...(input.machine === 'pico2' && {image: bytes}),
         ...(objects && {objects, program: objects.pop()})};
     } catch (error) {
       await this.restore();
@@ -167,6 +193,13 @@ export class Engine {
       found.push({name, ...listing(dump.out)});
     }
     return found;
+  }
+
+  // The bytes that a bare program's file puts in memory, and its first instruction.
+  async image(parts) {
+    const dump = await this.vm.run('objdump -f -h -s program', {room: 1 << 22});
+    if (dump.status) throw Error(`objdump could not read the program: ${dump.out}`);
+    return image(dump.out, parts);
   }
 
   line(pc) { return this.code?.get(Number(pc))?.line ?? 0; }
@@ -209,6 +242,7 @@ export class Engine {
     this.needsProgram();
     const wanted = asked(memory);
     this.last = this.lastFloats = null;
+    if (this.isBare()) return this.work(() => this.bareRun(usable(limit, 5000), wanted), () => this.bareEnded({exited: false, ...nothing(wanted)}));
     return this.work(() => this.doRun(usable(limit, 5000), wanted), () => this.ended({exited: false, ...nothing(wanted)}));
   }
   // What the page gets when "stop" ended a program.
@@ -227,6 +261,7 @@ export class Engine {
     const at = typeof address === 'bigint' ? Number(address) : address;
     if (!Number.isSafeInteger(at) && typeof address !== 'bigint' || at < 0) throw Error('address must be a whole number, 0 or more.');
     if (!(Number.isInteger(length) && length > 0 && length <= MAX_READ)) throw Error(`length must be from 1 to ${MAX_READ}.`);
+    if (this.isBare()) return {address, bytes: this.bare?.live && this.bareFor === this.built ? this.bare.read(at, length) : null};
     return {address, bytes: this.built && this.vm.paused && !this.session ? this.peek(at, length) : null};
   }
   peek(at, length) {
@@ -242,10 +277,10 @@ export class Engine {
     return bytes.slice(0, n);
   }
   // The ranges that a page asked for, by label: the learner may have changed or removed it.
-  kept(wanted) {
+  kept(wanted, read = (at, length) => this.peek(at, length)) {
     return wanted?.map(({label, length}) => {
       const at = this.place.labels.find(({name}) => name === label)?.address;
-      return at === undefined ? null : {address: at, bytes: this.peek(at, length)};
+      return at === undefined ? null : {address: at, bytes: read(at, length)};
     });
   }
 
@@ -337,6 +372,7 @@ export class Engine {
   // {state, status, ms, out}, with out only what is new, and more when the program is over.
   async open({seconds = 10, turnMs} = {}) {
     this.needsProgram();
+    this.noInput();
     return this.work(async () => {
       await this.load();
       this.session = this.begin({limit: usable(seconds * 1000, 10000), maxOutput: OUTPUT_LIMIT});
@@ -397,6 +433,7 @@ export class Engine {
   // program waits for it, never before, so turns says what it printed before each one.
   async check({sets, seconds = 10, outputMax = 4096}) {
     this.needsProgram();
+    this.noInput();
     const results = [];
     const rest = state => { while (results.length < sets.length) { results.push({state, status: 0, ms: 0, out: '', err: '', turns: ['']}); state = 'skip'; } return results; };
     return this.work(async () => {
@@ -434,6 +471,7 @@ export class Engine {
   // a line, the state says so (waiting), and type() or end() finishes the step.
   async step({restart = false} = {}) {
     this.needsProgram();
+    if (this.isBare()) return this.work(() => this.bareStep(restart), () => this.bareEnded({ran: this.ran ?? 0, exited: false, changed: []}));
     return this.work(() => this.doStep(restart), () => this.ended({ran: this.ran ?? 0, exited: false, changed: []}));
   }
   async doStep(restart) {
@@ -477,6 +515,8 @@ export class Engine {
   async trials({trials, limit, maxSteps = 300000, memory}) {
     this.needsProgram();
     const results = [], wanted = asked(memory);
+    if (this.isBare()) return this.work(() => this.bareTrials(results, trials, usable(limit, 3000), maxSteps, wanted),
+      () => [...results, {regs: null, changed: 0, steps: 0, out: this.bare?.text() ?? '', end: {stopped: true}, ...nothing(wanted)}]);
     return this.work(async () => {
       try { return await this.doTrials(results, trials, usable(limit, 3000), maxSteps, wanted); }
       catch (error) {
@@ -488,11 +528,11 @@ export class Engine {
       () => [...results, {regs: null, changed: 0, steps: 0, out: this.output(), end: {stopped: true}, ...nothing(wanted)}]);
   }
   // Not done, and not counted, when the label is not there or has not so much room, or when the program may not change it.
-  put({label, offset = 0, bytes}) {
+  put({label, offset = 0, bytes}, bare = false) {
     const at = this.place.labels.find(({name}) => name === label), data = Uint8Array.from(bytes);
     if (!Number.isInteger(offset) || offset < 0 || data.length > MAX_READ) throw Error(`offset must be a whole number, 0 or more, and bytes at most ${MAX_READ}.`);
     if (!at || !data.length || offset + data.length > at.size || this.place.parts.find(({name}) => name === at.section).fixed) return false;
-    return this.vm.poke(at.address + offset, data) === data.length;
+    return (bare ? this.bare.poke(at.address + offset, data) : this.vm.poke(at.address + offset, data)) === data.length;
   }
   async doTrials(results, trials, limit, maxSteps, wanted) {
     for (const trial of trials) {
@@ -543,6 +583,86 @@ export class Engine {
     }
     return results;
   }
+
+  // A program without Linux (machine: 'bare') runs in a machine of its own, made at its first run.
+  isBare() { return this.built?.machine === 'bare'; }
+  noInput() { if (this.isBare()) throw Error('A program without Linux takes no typed input. Use run, step or trials.'); }
+  async bareLoad(seed = 1) {
+    this.session = this.pending = null; this.steps = 0; this.ran = 0;
+    this.bare ??= await Bare.create(this.files.factory, {...this.files.options, wasmBinary: this.wasm});
+    this.bare.load(this.built.image, seed);
+    this.place = this.bareFor = this.built; this.code = this.built.code;
+  }
+  bareState(extra = {}) {
+    const {bare} = this, live = bare.live, {instructions, code, ...csrs} = bare.csrs();
+    return {live, ...this.where(live ? bare.pc() : null), pc: live ? bare.pc() : null, regs: bare.regs(), fregs: bare.fregs(), fflags: bare.fflags(),
+      ...bare.vectors(), csrs, out: bare.text(), cut: bare.cut, end: live ? null : bare.end, steps: this.steps, ...extra};
+  }
+  bareEnded(extra) { if (this.bare) this.bare.live = false; return this.bare ? {...this.bareState(extra), end: {stopped: true}} : {...extra, end: {stopped: true}}; }
+  // Where a fault without a handler happened: mepc. mcause and mtval say what it was.
+  bareCrash() {
+    const {mepc, mcause, mtval} = this.bare.csrs();
+    return {crash: {...this.where(mepc), past: !this.code.has(Number(mepc)), address: mepc, cause: Number(mcause), value: mtval}};
+  }
+  async bareRun(limit, wanted) {
+    await this.bareLoad();
+    const {bare} = this, begin = now();
+    for (;;) {
+      bare.run(BARE_SLICE);
+      if (!bare.live) break;
+      if (now() - begin > limit) { bare.live = false; bare.end = {timeout: true}; break; }
+      await this.vm.breathe();
+    }
+    this.steps = Number(bare.csrs().instructions);
+    const exited = bare.end.status !== undefined;
+    return this.bareState({exited, ms: Math.round(now() - begin), ...(bare.end.fault !== undefined && this.bareCrash()),
+      ...(wanted && {memory: exited ? this.kept(wanted, (at, length) => bare.read(at, length)) : nothing(wanted).memory})});
+  }
+  async bareStep(restart) {
+    if (restart || !this.bare?.live || this.bareFor !== this.built) await this.bareLoad();
+    const {bare} = this, pc = bare.pc(), before = bare.regs(), traps = bare.traps(), at = this.where(pc, 'ran');
+    this.ran = at.ran;
+    bare.run(1);
+    this.steps++;
+    const after = bare.regs(), {mcause} = bare.csrs(), took = bare.traps() !== traps;
+    return this.bareState({...at, exited: bare.end?.status !== undefined, changed: REG.map((_, i) => i).filter(i => after[i] !== before[i]),
+      ...(took && {trap: {cause: Number(mcause & 0xffn), interrupt: mcause >> 63n === 1n}}), ...(bare.end?.fault !== undefined && this.bareCrash())});
+  }
+  async bareTrials(results, trials, limit, maxSteps, wanted) {
+    for (const trial of trials) {
+      if (trial.address !== undefined) throw Error('A program without Linux cannot be moved: its linker script places it.');
+      if (trial.lines?.length) throw Error('A program without Linux takes no typed lines.');
+      await this.bareLoad(trial.start ?? 1);
+      const {bare} = this, begin = now(), entry = bare.pc();
+      // Every register, sp too: such a program sets its own.
+      if (trial.start !== undefined) for (let i = 1; i < 32; i++) bare.setReg(i, trial.start + i * 37);
+      const todo = (trial.changes ?? []).map(({register, from, to}) => {
+        const index = register === undefined ? 0 : REG.indexOf(register);
+        if (register !== undefined && index < 1) throw Error(`There is no register "${register}" to change.`);
+        return {index, from: BigInt.asUintN(64, BigInt(from)), to};
+      });
+      let changed = (trial.set ?? []).filter(one => this.put(one, true)).length, steps = 0;
+      while (bare.live && steps < maxSteps) {
+        if (todo.length) {
+          bare.run(1);
+          for (let n = 0; n < todo.length; n++) {
+            const {index, from, to} = todo[n];
+            let found = index && bare.reg(index) === from ? index : 0;
+            if (!index) for (let i = 1; i < 32 && !found; i++) if (bare.reg(i) === from) found = i;
+            if (found) { bare.setReg(found, to); changed++; todo.splice(n--, 1); }
+          }
+        } else bare.run(Math.min(BARE_SLICE, maxSteps - steps));
+        steps = Number(bare.csrs().instructions);
+        if (!todo.length || steps % 256 === 0) { await this.vm.breathe(); if (now() - begin > limit) break; }
+      }
+      const exited = !bare.live && bare.end.status !== undefined;
+      results.push({regs: exited ? bare.regs() : null, changed, steps, entry, out: bare.text(),
+        end: !bare.live ? bare.end : steps >= maxSteps ? {steps} : {timeout: true},
+        ...(wanted && {memory: exited ? this.kept(wanted, (at, length) => bare.read(at, length)) : nothing(wanted).memory})});
+      bare.live = false;
+    }
+    return results;
+  }
 }
 
 // Whether a tool ran out of memory: Linux ended it, or it got none and said so.
@@ -569,6 +689,22 @@ export function sources({source, files}) {
   return {list, single: false, request: {files: list}};
 }
 const isAssembly = ({name}) => name.endsWith('.s');
+// objdump -f -h -s: the start address, and the bytes of each part that the file fills, at its address (and at
+// load, where a board keeps it until the program copies it there: the address in the script's AT). Only the parts of the program.
+export function image(text, parts) {
+  const entry = /^start address 0x([0-9a-f]+)$/m.exec(text), segments = [];
+  const loads = Object.fromEntries([...text.matchAll(/^ *\d+ (\S+) +[0-9a-f]+ +[0-9a-f]+ +([0-9a-f]+) /gm)].map(([, name, lma]) => [name, parseInt(lma, 16)]));
+  for (const [, name, body] of text.matchAll(/^Contents of section (\S+):\n((?: [0-9a-f]+ .*(?:\n|$))*)/gm)) {
+    if (!parts.some(part => part.name === name)) continue;
+    let address, bytes = [];
+    for (const [, at, hex] of body.matchAll(/^ ([0-9a-f]+) (.{35})/gm)) {
+      address ??= parseInt(at, 16);
+      bytes.push(...(hex.replace(/ /g, '').match(/../g) ?? []).map(pair => parseInt(pair, 16)));
+    }
+    if (address !== undefined) segments.push({name, address, load: loads[name] ?? address, bytes: Uint8Array.from(bytes)});
+  }
+  return {entry: entry ? parseInt(entry[1], 16) : 0, segments};
+}
 const object = name => name.replace(/\.s$/, '.o');
 
 // GNU as and ld name the file and, for as, the line. single: leave the file's name out, as before files.
@@ -598,7 +734,7 @@ export function layout(text, source) {
   const parts = [...text.matchAll(/^ *\d+ (\S+) +([0-9a-f]+) +([0-9a-f]+) .*\n +(.*\bALLOC\b.*)$/gm)].filter(([, , , , kind]) => !kind.includes('THREAD_LOCAL'))      // that is only a pattern, and has no address
     .map(([, name, size, address, kind]) => ({name, address: parseInt(address, 16), size: parseInt(size, 16), fixed: kind.includes('READONLY')}));
   const labels = [], own = new Set([...source.matchAll(/([\w.$]+)\s*(:?)/g)].filter(found => found[2]).map(found => found[1]));
-  for (const [, address, kind, section, name] of text.matchAll(/^([0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)) {
+  for (const [, address, kind, section, name] of text.matchAll(/^([0-9a-f]{8}|[0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)) {
     const part = parts.find(part => part.name === section);
     // The linker adds names of its own. A learner may use one of them, as "end:".
     if (!part || /[df]/.test(kind) || LINKER.test(name) && !own.has(name)) continue;
@@ -647,13 +783,13 @@ export function listing(text) {
   const parts = [...text.matchAll(/^ *\d+ (\S+) +([0-9a-f]+) +([0-9a-f]+) +[0-9a-f]+ +([0-9a-f]+) +2\*\*(\d+)\n +(.*)$/gm)]
     .map(([, name, size, address, offset, align, flags]) => ({name, size: parseInt(size, 16), address: parseInt(address, 16), offset: parseInt(offset, 16), align: 2 ** Number(align), flags: flags.split(', ').map(flag => flag.trim())}))
     .filter(({name}) => kept(name));
-  const names = [...text.matchAll(/^([0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)]
+  const names = [...text.matchAll(/^([0-9a-f]{8}|[0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)]
     .filter(([, , kind, section]) => !/[df]/.test(kind) && kept(section))
     .map(([, value, kind, section, name]) => ({name, value: parseInt(value, 16), section, global: /g/.test(kind) || section === '*UND*', kind: kind.replace(/\s+/g, '')}));
   const relocations = [];
-  for (const [, section, rows] of text.matchAll(/^RELOCATION RECORDS FOR \[(\S+)\]:\n.*\n((?:[0-9a-f]{16} .*\n?)*)/gm)) {
+  for (const [, section, rows] of text.matchAll(/^RELOCATION RECORDS FOR \[(\S+)\]:\n.*\n((?:(?:[0-9a-f]{8}|[0-9a-f]{16}) .*\n?)*)/gm)) {
     if (!kept(section)) continue;
-    for (const [, offset, type, value] of rows.matchAll(/^([0-9a-f]{16}) (\S+) +(.*?) *$/gm)) {
+    for (const [, offset, type, value] of rows.matchAll(/^([0-9a-f]{8}|[0-9a-f]{16}) (\S+) +(.*?) *$/gm)) {
       const [, name, sign, addend] = /^(.*?)(?:([+-])0x([0-9a-f]+))?$/.exec(value);
       relocations.push({section, offset: parseInt(offset, 16), type, name, addend: addend ? (sign === '-' ? -1 : 1) * parseInt(addend, 16) : 0});
     }

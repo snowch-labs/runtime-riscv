@@ -1,0 +1,191 @@
+A machine without firmware or Linux
+
+A second machine for programs that start on their own, as on a board: memory at
+0x80000000, the CLINT, a 16550 serial port at 0x10000000 and the test device at 0x100000
+that turns it off, at the addresses of QEMU's virt machine. The serial port takes time
+to send a character, as a real one does. In that machine a load or store at an address
+with nothing there is an access fault, as on QEMU. The Linux machine does not change.
+raise_exception2 counts the traps, so the page can tell a fault without a handler.
+
+Licence: MIT, like the files it changes.
+---
+
+--- a/riscv_cpu.c
++++ b/riscv_cpu.c
+@@ -58,6 +58,8 @@
+ static RISCVCPUState riscv_cpu_global_state;
+ #endif
+ uint64_t rv_rdtime(void);
++extern int rv_bare;     /* riscv_machine.c: a machine without Linux, where a wrong address is a fault */
++int rv_traps;           /* how many traps were taken */
+ #include "riscv_vector.h"
+ #ifdef USE_GLOBAL_VARIABLES
+ #define code_ptr s->__code_ptr
+@@ -381,6 +383,11 @@ int target_read_slow(RISCVCPUState *s, mem_uint_t *pval,
+             print_target_ulong(paddr);
+             printf("\n");
+ #endif
++            if (rv_bare) {
++                s->pending_tval = addr;
++                s->pending_exception = CAUSE_FAULT_LOAD;
++                return -1;
++            }
+             return 0;
+         } else if (pr->is_ram) {
+             tlb_idx = (addr >> PG_SHIFT) & (TLB_SIZE - 1);
+@@ -468,6 +475,11 @@ int target_write_slow(RISCVCPUState *s, target_ulong addr,
+             print_target_ulong(paddr);
+             printf("\n");
+ #endif
++            if (rv_bare) {
++                s->pending_tval = addr;
++                s->pending_exception = CAUSE_FAULT_STORE;
++                return -1;
++            }
+         } else if (pr->is_ram) {
+             phys_mem_set_dirty_bit(pr, paddr - pr->addr);
+             tlb_idx = (addr >> PG_SHIFT) & (TLB_SIZE - 1);
+@@ -1058,6 +1070,7 @@ static void set_priv(RISCVCPUState *s, int priv)
+ static void raise_exception2(RISCVCPUState *s, uint32_t cause,
+                              target_ulong tval)
+ {
++    rv_traps++;
+     BOOL deleg;
+     target_ulong causel;
+     
+
+--- a/riscv_machine.c
++++ b/riscv_machine.c
+@@ -240,6 +240,98 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val,
+     }
+ }
+ 
++
++/* A machine without firmware or Linux, for a program that starts on its own. It has the
++   devices of QEMU's virt machine at the same addresses: memory at 0x80000000, the CLINT at
++   0x02000000, a 16550 serial port at 0x10000000 and the test device at 0x100000 that turns
++   the machine off. Its serial port takes time to send: see uart_write. */
++int rv_bare;                          /* this is such a machine */
++int rv_bare_end;                      /* the test device was written: 1 off, 2 off with a code, 3 reset */
++uint32_t rv_bare_code;
++#define BARE_UART_ADDR 0x10000000
++#define BARE_TEST_ADDR 0x00100000
++#define UART_TICKS 10                 /* ticks of mtime to send one character: 160 instructions */
++typedef struct {
++    uint8_t q[16];                    /* the holding register, or the FIFO when FCR bit 0 is set */
++    int n, busy;                      /* bytes waiting; a byte is being sent */
++    uint64_t done;                    /* when the byte being sent is out */
++    uint8_t ier, lcr, mcr, scr, fcr, dll, dlm;
++} BareUart;
++static BareUart uart;
++void rv_bare_out(uint8_t c);           /* rv_main.c: to the page */
++
++static void uart_update(RISCVMachine *m)
++{
++    uint64_t now = rtc_get_time(m);
++    while (uart.busy && now >= uart.done) {
++        if (uart.n) {
++            rv_bare_out(uart.q[0]);
++            memmove(uart.q, uart.q + 1, --uart.n);
++            uart.done += UART_TICKS;
++        } else uart.busy = 0;
++    }
++}
++/* What is still to send goes out: it is on its way already. */
++void rv_bare_flush(void)
++{
++    int i;
++    for (i = 0; i < uart.n; i++) rv_bare_out(uart.q[i]);
++    uart.n = uart.busy = 0;
++}
++static uint32_t uart_read(void *opaque, uint32_t offset, int size_log2)
++{
++    RISCVMachine *m = opaque;
++    uart_update(m);
++    switch (offset) {
++    case 0: return uart.lcr & 0x80 ? uart.dll : 0;         /* nothing is ever received */
++    case 1: return uart.lcr & 0x80 ? uart.dlm : uart.ier;
++    case 2: return 0x01 | (uart.fcr & 1 ? 0xc0 : 0);        /* no interrupt is pending */
++    case 3: return uart.lcr;
++    case 4: return uart.mcr;
++    case 5: return (uart.n ? 0 : 0x20) | (uart.n || uart.busy ? 0 : 0x40);
++    case 6: return 0xb0;                                    /* carrier, data set ready, clear to send */
++    case 7: return uart.scr;
++    }
++    return 0;
++}
++/* A real 16550 with its FIFO off has one holding register: a byte written while it is full
++   takes the place of the byte there, which is lost. With the FIFO on, a byte that does not
++   fit is lost. */
++static void uart_write(void *opaque, uint32_t offset, uint32_t val, int size_log2)
++{
++    RISCVMachine *m = opaque;
++    uint8_t c = val;
++    uart_update(m);
++    switch (offset) {
++    case 0:
++        if (uart.lcr & 0x80) { uart.dll = c; break; }
++        if (!uart.busy) { rv_bare_out(c); uart.busy = 1; uart.done = rtc_get_time(m) + UART_TICKS; }
++        else if (uart.n < (uart.fcr & 1 ? 16 : 1)) uart.q[uart.n++] = c;
++        else if (!(uart.fcr & 1)) uart.q[0] = c;
++        break;
++    case 1: if (uart.lcr & 0x80) uart.dlm = c; else uart.ier = c & 0x0f; break;
++    case 2:
++        if ((c ^ uart.fcr) & 1 || c & 4) uart.n = 0;
++        uart.fcr = c & 0xc9;
++        break;
++    case 3: uart.lcr = c; break;
++    case 4: uart.mcr = c & 0x1f; break;
++    case 7: uart.scr = c; break;
++    }
++}
++/* QEMU's sifive,test0: 0x5555 turns the machine off, 0x3333 with a code above bit 16 too,
++   0x7777 resets it. */
++static void test_write(void *opaque, uint32_t offset, uint32_t val, int size_log2)
++{
++    if (offset) return;
++    switch (val & 0xffff) {
++    case 0x5555: rv_bare_end = 1; rv_bare_code = 0; break;
++    case 0x3333: rv_bare_end = 2; rv_bare_code = val >> 16; break;
++    case 0x7777: rv_bare_end = 3; rv_bare_code = 0; break;
++    }
++}
++static uint32_t test_read(void *opaque, uint32_t offset, int size_log2) { return 0; }
++
+ static void plic_update_mip(RISCVMachine *s)
+ {
+     RISCVCPUState *cpu = s->cpu_state;
+@@ -837,6 +929,15 @@ static void riscv_machine_set_defaults(VirtMachineParams *p)
+ 
+ static RISCVMachine *rv_machine;
+ uint64_t rv_rdtime(void) { return rtc_get_time(rv_machine); }
++/* The bare machine starts again: no timer is set, the serial port is empty, time is 0. */
++void rv_bare_restart(void)
++{
++    rv_machine->timecmp = ~(uint64_t)0;
++    rv_time_skip = 0;
++    memset(&uart, 0, sizeof uart);
++    rv_bare_end = 0; rv_bare_code = 0;
++}
++uint64_t *rv_bare_timecmp(void) { return &rv_machine->timecmp; }
+ 
+ static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
+ {
+@@ -873,6 +974,17 @@ static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
+         /* XXX: should free resources */
+         return NULL;
+     }
++    if (rv_bare) {
++        cpu_register_ram(s->mem_map, RAM_BASE_ADDR, p->ram_size, 0);
++        cpu_register_device(s->mem_map, CLINT_BASE_ADDR, CLINT_SIZE, s,
++                            clint_read, clint_write, DEVIO_SIZE32);
++        cpu_register_device(s->mem_map, BARE_UART_ADDR, 0x100, s, uart_read, uart_write,
++                            DEVIO_SIZE8 | DEVIO_SIZE16 | DEVIO_SIZE32);
++        cpu_register_device(s->mem_map, BARE_TEST_ADDR, 0x1000, s, test_read, test_write,
++                            DEVIO_SIZE16 | DEVIO_SIZE32);
++        s->timecmp = ~(uint64_t)0;
++        return (VirtMachine *)s;
++    }
+     /* RAM */
+     ram_flags = 0;
+     cpu_register_ram(s->mem_map, RAM_BASE_ADDR, p->ram_size, ram_flags);

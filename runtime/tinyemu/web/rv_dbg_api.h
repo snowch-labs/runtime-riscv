@@ -90,3 +90,73 @@ EMSCRIPTEN_KEEPALIVE uint64_t *rv_vcsrs(void)
     c[4] = vu.vxsat | vu.vxrm << 1; c[5] = vu.vs;
     return c;
 }
+
+/* The machine without Linux (rv_bare in riscv_machine.c). Its program runs in machine mode. */
+extern int rv_bare_end;
+extern uint64_t rv_time_skip;
+void rv_bare_restart(void);
+uint64_t *rv_bare_timecmp(void);
+void rv_bare_flush(void);
+/* Start again at entry: every register 0, machine mode, no trap handler, the vector unit off. */
+EMSCRIPTEN_KEEPALIVE void rv_bare_reset(double entry)
+{
+    RISCVCPUState *s = G;
+    PhysMemoryMap *map = s->mem_map;
+    memset(s, 0, sizeof *s);
+    memset(&vu, 0, sizeof vu);
+    riscv_cpu_init(map, 64);
+    s->pc = (uint64_t)entry;
+    rv_bare_restart();
+}
+EMSCRIPTEN_KEEPALIVE uint8_t *rv_bare_ram(void) { return phys_mem_get_ram_ptr(G->mem_map, 0x80000000, TRUE); }
+/* Up to n instructions, one at a time, so that the timer's interrupt comes at the instruction
+   where it is due. A wfi moves the clock on to the timer. Gives
+   0: n instructions ran (an interrupt taken counts as one); 1: the test device was written;
+   2: a wfi waits for an interrupt that cannot come; 3: a fault without a handler: mtvec is 0,
+   or the handler's first instruction faulted. */
+EMSCRIPTEN_KEEPALIVE int rv_bare_run(int n)
+{
+    RISCVCPUState *s = G;
+    uint64_t *cmp = rv_bare_timecmp();
+    while (n-- > 0) {
+        int traps = rv_traps;
+        uint64_t now = rv_rdtime();
+        if (now >= *cmp) s->mip |= MIP_MTIP;
+        if (s->power_down_flag) {
+            if (s->mip & s->mie) s->power_down_flag = FALSE;
+            else if ((s->mie & MIP_MTIP) && *cmp != ~(uint64_t)0) { rv_time_skip += *cmp - now; n++; continue; }
+            else { rv_bare_flush(); return 2; }
+        }
+        dbg_mode = DBG_STEP; dbg_hit = 0;
+        riscv_cpu_interp64(s, 1);
+        dbg_mode = 0;
+        if (rv_bare_end) { rv_bare_flush(); return 1; }
+        if (rv_traps != traps && !(s->mcause >> 63) && (s->mtvec == 0 || s->mepc == s->mtvec)) return 3;
+    }
+    return 0;
+}
+EMSCRIPTEN_KEEPALIVE int rv_bare_traps(void) { return rv_traps; }
+EMSCRIPTEN_KEEPALIVE int rv_bare_ended(void) { return rv_bare_end; }
+/* 0 mstatus 1 mie 2 mip 3 mtvec 4 mepc 5 mcause 6 mtval 7 mscratch 8 mtime 9 mtimecmp 10 instructions 11 the end code */
+EMSCRIPTEN_KEEPALIVE uint64_t *rv_bare_csrs(void)
+{
+    static uint64_t c[12];
+    RISCVCPUState *s = G;
+    extern uint32_t rv_bare_code;
+    c[0] = s->mstatus; c[1] = s->mie; c[2] = s->mip; c[3] = s->mtvec; c[4] = s->mepc; c[5] = s->mcause;
+    c[6] = s->mtval; c[7] = s->mscratch; c[8] = rv_rdtime(); c[9] = *rv_bare_timecmp();
+    c[10] = s->insn_counter; c[11] = rv_bare_code;
+    return c;
+}
+/* Memory of the bare machine, by physical address: only its RAM. Gives how many bytes. */
+EMSCRIPTEN_KEEPALIVE int rv_bare_mem(double address, uint8_t *buf, int len, int wr)
+{
+    uint64_t a = (uint64_t)address;
+    int i;
+    for (i = 0; i < len; i++, a++) {
+        uint8_t *p = phys_mem_get_ram_ptr(G->mem_map, a, wr);
+        if (!p) return i;
+        if (wr) *p = buf[i]; else buf[i] = *p;
+    }
+    return i;
+}

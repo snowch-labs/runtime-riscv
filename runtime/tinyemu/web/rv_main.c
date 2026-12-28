@@ -55,6 +55,19 @@ EMSCRIPTEN_KEEPALIVE void rv_init(uint8_t *bios, int bl, uint8_t *kern, int kl,
     p->files[VM_FILE_INITRD].buf = initrd; p->files[VM_FILE_INITRD].len = il;
     vm = riscv_machine_class.virt_machine_init(p);
 }
+/* A machine without firmware or Linux (rv_bare in riscv_machine.c), in a module of its own. */
+extern int rv_bare;
+void rv_bare_out(uint8_t c) { con_out(&c, 1); }
+EMSCRIPTEN_KEEPALIVE void rv_bare_init(int ram_kb)
+{
+    VirtMachineParams *p = mallocz(sizeof(*p));
+    rv_bare = 1;
+    p->vmc = &riscv_machine_class;
+    p->machine_name = "riscv64";
+    p->ram_size = (uint64_t)ram_kb << 10;
+    p->rtc_real_time = FALSE;
+    vm = riscv_machine_class.virt_machine_init(p);
+}
 /* Run up to n instructions. 0 = busy, 1 = idle (nothing to do until input), 2 = debugger stop */
 EMSCRIPTEN_KEEPALIVE int rv_tick(int n, int skip)
 {

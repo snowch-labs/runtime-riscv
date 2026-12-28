@@ -845,3 +845,131 @@ test('Zbb works, and a vector instruction that the processor lacks stops the pro
     assert.deepEqual([ended.end, ended.crash.line], [{signal: 4}, 7], line);
   }
 });
+
+// A program without Linux: machine 'bare'. INTERFACE.md, "Without Linux".
+const SCRIPT = {name: 'link.ld', text: 'SECTIONS\n{\n  . = 0x80000000;\n  .text : { *(.text) }\n  .data : { *(.data) }\n  .bss : { *(.bss) }\n  . = ALIGN(16) + 0x1000;\n  stack_top = .;\n}\n'};
+const OFF = ['li t0, 0x100000', 'li t1, 0x5555', 'sw t1, 0(t0)'];
+const bare = async (lines, data = '') => {
+  const built = await machine.build({files: [{name: 'main.s', text: ['.text', '.globl _start', '_start:', ...lines, ''].join('\n') + data}, SCRIPT], machine: 'bare'});
+  assert.ok(built.ok, built.out);
+  return built;
+};
+// Sends the text at a0, waiting for the serial port when wait is true.
+const send = wait => ['li t0, 0x10000000', 'next:', 'lbu t1, 0(a0)', 'beqz t1, done',
+  ...(wait ? ['wait:', 'lbu t2, 5(t0)', 'andi t2, t2, 0x20', 'beqz t2, wait'] : []), 'sb t1, 0(t0)', 'addi a0, a0, 1', 'j next', 'done:'];
+test('INTERFACE.md lists what the engine needs from a Bare', () => {
+  const used = [...new Set([...read('runtime/js/engine.mjs').matchAll(/\bbare\.(\w+)/g)].map(found => found[1]))].sort();
+  assert.deepEqual(table(doc, '## Another emulator without Linux').sort(), used);
+});
+test('without Linux: a program that waits for the serial port prints all, and one that does not loses bytes', async () => {
+  await bare(['la a0, text', ...send(true), ...OFF], '.data\ntext: .string "Hello, board\\n"\n');
+  const done = await machine.run({});
+  assert.deepEqual([done.out, done.end, done.exited, done.line, done.csrs.mtvec], ['Hello, board\n', {status: 0}, true, 0, 0n]);
+  await bare(['la a0, text', ...send(false), ...OFF], '.data\ntext: .string "Hello, board\\n"\n');
+  assert.equal((await machine.run({})).out, 'H\n');
+  // With the FIFO on, 16 bytes wait.
+  await bare(['li t0, 0x10000000', 'li t1, 1', 'sb t1, 2(t0)', 'la a0, text', ...send(false), ...OFF], '.data\ntext: .string "Hello, board\\n"\n');
+  assert.equal((await machine.run({})).out, 'Hello, board\n');
+});
+test('without Linux: the test device gives a status, and a reset', async () => {
+  await bare(['li t0, 0x100000', 'li t1, (7 << 16) | 0x3333', 'sw t1, 0(t0)']);
+  assert.deepEqual((await machine.run({})).end, {status: 7});
+  await bare(['li t0, 0x100000', 'li t1, 0x7777', 'sw t1, 0(t0)']);
+  assert.deepEqual((await machine.run({})).end, {reset: true});
+});
+test('without Linux: a timer interrupt comes at the instruction where it is due, and mret goes back', async () => {
+  // The loop counts in s3 until the handler has run once. mtime goes up by 1 every 16 instructions.
+  const built = await bare(['la t0, handler', 'csrw mtvec, t0', 'li s0, 0x2004000', 'li s1, 0x200bff8', 'ld t0, 0(s1)', 'addi t0, t0, 100', 'sd t0, 0(s0)',
+    'li t0, 0x80', 'csrw mie, t0', 'csrsi mstatus, 8', 'loop:', 'addi s3, s3, 1', 'beqz s2, loop', ...OFF,
+    'handler:', 'csrr s4, mepc', 'csrr s5, mcause', 'li s2, 1', 'li t0, -1', 'sd t0, 0(s0)', 'mret']);
+  const runs = [await machine.run({}), await machine.run({})];
+  const [done] = runs, loop = done.regs[20];
+  assert.deepEqual(runs.map(one => one.regs[19]), [done.regs[19], done.regs[19]]);
+  assert.ok(done.regs[19] > 700n && done.regs[19] < 900n, String(done.regs[19]));
+  assert.equal(done.regs[21], 0x8000000000000007n);
+  assert.ok([0, 4].includes(Number(loop - BigInt(built.code.find(({line}) => line === 15).address))), 'mepc is in the loop');
+  // Step to the interrupt: that step runs no instruction, and goes to the handler.
+  let state = await machine.step({restart: true});
+  while (!state.trap && state.live) state = await machine.step({});
+  assert.deepEqual([state.trap, state.line, state.changed], [{cause: 7, interrupt: true}, 21, []]);
+  assert.equal(state.csrs.mepc, state.csrs.mepc & ~1n);
+});
+test('without Linux: a wfi waits for the timer, or for ever', async () => {
+  await bare(['li s0, 0x2004000', 'li s1, 0x200bff8', 'li t0, 50000', 'sd t0, 0(s0)', 'li t0, 0x80', 'csrw mie, t0', 'wfi', 'ld s2, 0(s1)', ...OFF]);
+  const woken = await machine.run({});
+  assert.ok(woken.regs[18] >= 50000n && woken.regs[18] < 50010n, String(woken.regs[18]));
+  assert.ok(woken.steps < 30, String(woken.steps));
+  await bare(['wfi', ...OFF]);
+  assert.deepEqual((await machine.run({})).end, {halted: true});
+});
+test('without Linux: a fault without a handler says where, and what', async () => {
+  await bare(['li t0, 5', 'ld t1, 0(x0)', ...OFF]);
+  const load = await machine.run({});
+  assert.deepEqual([load.end, load.crash.line, load.crash.cause, load.crash.value, load.exited], [{fault: 5}, 5, 5, 0n, false]);
+  await bare(['li a0, 3', 'ecall', ...OFF]);
+  assert.deepEqual([(await machine.run({})).crash.cause, (await machine.run({})).crash.line], [11, 5]);
+  // A handler that is there runs.
+  await bare(['la t0, handler', 'csrw mtvec, t0', 'ld t1, 0(x0)', 'j .', 'handler:', 'csrr s1, mcause', ...OFF]);
+  const handled = await machine.run({});
+  assert.deepEqual([handled.end, handled.regs[9]], [{status: 0}, 5n]);
+});
+test('without Linux: memory that the file does not fill holds left-over bytes, and a trial with start changes them', async () => {
+  await bare(['la t0, room', 'ld s1, 0(t0)', 'la sp, stack_top', ...OFF], '.bss\nroom: .zero 8\n');
+  const [one, again, other] = await machine.trials({trials: [{}, {}, {start: 9}]});
+  assert.deepEqual([one.end, one.regs[9] === again.regs[9], one.regs[9] === other.regs[9], one.regs[9] !== 0n], [{status: 0}, true, false, true]);
+  const first = await machine.step({restart: true}), memory = machine.read({address: first.pc, length: 8});
+  assert.equal(memory.bytes.length, 8);
+  assert.equal(machine.read({address: 0x10000000, length: 1}).bytes.length, 0);
+  // Every register, sp too, gets another number with start.
+  await bare(['mv s1, sp', ...OFF]);
+  assert.notEqual((await machine.trials({trials: [{start: 3}]}))[0].regs[9], 0n);
+});
+test('without Linux: trials with set and changes, and the limits on steps', async () => {
+  await bare(['la t0, n', 'ld s1, 0(t0)', 'li s2, 4', 'add s3, s1, s2', ...OFF], '.data\nn: .dword 10\n');
+  const [set, changed, few] = await machine.trials({trials: [{set: [{label: 'n', bytes: [20]}]}, {changes: [{register: 's2', from: 4, to: 6}]}, {}], memory: [{label: 'n', length: 8}]});
+  assert.deepEqual([set.regs[19], set.changed, changed.regs[19], changed.changed], [24n, 1, 16n, 1]);
+  assert.equal(set.memory[0].bytes[0], 20);
+  await bare(['j _start']);
+  const [endless] = await machine.trials({trials: [{}], maxSteps: 5000});
+  assert.deepEqual([endless.end, endless.regs], [{steps: 5000}, null]);
+  await assert.rejects(machine.trials({trials: [{address: 0x20000}]}), /cannot be moved/);
+  await assert.rejects(machine.open({}), /no typed input/);
+});
+test('without Linux: Stop ends a program that never ends, and Linux works as before', async () => {
+  await bare(['j _start']);
+  const running = machine.run({limit: 20000});
+  await new Promise(done => setTimeout(done, 300));
+  assert.deepEqual(machine.stop(), {stopped: true});
+  assert.deepEqual((await running).end, {stopped: true});
+  assert.deepEqual((await machine.run({limit: 300})).end, {timeout: true});
+  await build(wrap('li t0, 3'));
+  assert.deepEqual((await machine.run({})).end, {status: 0});
+});
+test('without Linux: a part outside the memory fails at link', async () => {
+  const built = await machine.build({files: [{name: 'main.s', text: '.globl _start\n_start:\n nop\n'}, {name: 'x.ld', text: 'SECTIONS { . = 0x10000; .text : { *(.text) } }\n'}], machine: 'bare'});
+  assert.deepEqual([built.ok, built.stage, built.messages[0].file], [false, 'link', 'x.ld']);
+  assert.match(built.messages[0].text, /without Linux must lie from 0x80000000 up to 0x80100000/);
+  const plain = await machine.build({source: '.globl _start\n_start:\n li a0, 0x100000\n li a1, 0x5555\n sw a1, 0(a0)\n', machine: 'bare'});
+  assert.ok(plain.ok && plain.code[0].address >= 0x80000000, plain.out);
+  assert.deepEqual((await machine.run({})).end, {status: 0});
+  await assert.rejects(machine.build({source: 'nop\n', machine: 'arm'}), /machine must be/);
+});
+test('pico2: builds for 32 bits, gives the image, and does not run here', async () => {
+  const text = '.globl _start\n_start:\n li t0, 0xd0000000\n li t1, 1 << 25\n sw t1, 0x38(t0)\n sh1add t2, t1, t1\n j _start\n.data\nn: .word 5\n';
+  const script = {name: 'pico.ld', text: 'SECTIONS\n{\n  . = 0x10000000;\n  .text : { *(.text) }\n  . = 0x20000000;\n  .data : AT(ADDR(.text) + SIZEOF(.text)) { *(.data) }\n}\n'};
+  const built = await machine.build({files: [{name: 'blink.s', text}, script], machine: 'pico2'});
+  assert.ok(built.ok, built.out);
+  const [code, data] = built.image.segments;
+  assert.deepEqual([code.name, code.address, code.load, data.name, data.address, data.load, [...data.bytes]],
+    ['.text', 0x10000000, 0x10000000, '.data', 0x20000000, 0x10000000 + code.bytes.length, [5, 0, 0, 0]]);
+  assert.equal(built.labels.find(({name}) => name === 'n').address, 0x20000000);
+  assert.equal(built.image.entry, 0x10000000);
+  assert.match(built.code.at(-1).text, /^c\.j /);
+  await assert.rejects(machine.run({}), /runs on the board/);
+  const plain = await machine.build({source: '.globl _start\n_start:\n nop\n', machine: 'pico2'});
+  assert.deepEqual([plain.ok, plain.image.entry], [true, 0x10000000 + plain.code[0].address - 0x10000000]);
+  const outside = await machine.build({files: [{name: 'blink.s', text}, {name: 'x.ld', text: 'SECTIONS { . = 0x80000000; .text : { *(.text) } }\n'}], machine: 'pico2'});
+  assert.match(outside.messages[0].text, /for the Pico 2 must lie from 0x10000000 up to 0x10400000 or from 0x20000000 up to 0x20082000/);
+  const wide = await machine.build({source: '.globl _start\n_start:\n ld t0, 0(t1)\n', machine: 'pico2'});
+  assert.deepEqual([wide.ok, wide.stage], [false, 'assemble']);
+});
