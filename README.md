@@ -90,7 +90,9 @@ TinyEMU has had no release since 2019, so this repository looks after it. The
 safety net is a second emulator. `tests/qemu/compare.mjs` runs the same programs
 on this runtime and on QEMU. After each tested instruction it compares every
 register: `x0` to `x31`, `f0` to `f31` and `fcsr`. Groups that store to memory also
-compare 5 KB of it, so a store to the wrong place shows. **Any difference fails.**
+compare 5 KB of it, so a store to the wrong place shows. The vector groups store all 32
+vector registers there after each case, and read `vl`, `vtype` and `vstart` into registers.
+They run QEMU with vectors of 128 bits and Zbb, as the runtime has. **Any difference fails.**
 The check `qemu` runs on every pull request, and `main` requires it.
 
 QEMU is a second opinion, not the standard. When the two differ, read the RISC-V
@@ -116,6 +118,11 @@ manual to see which one is wrong.
 | `mixed-integer` | random mixtures of integer instructions over all registers |
 | `mixed-compressed` | random mixtures of 16-bit and 32-bit integer instructions |
 | `mixed-float` | random mixtures of floating point instructions over all registers |
+| `zbb` | Zbb: andn, orn, xnor, min, max, rotations, clz, ctz, cpop, their 32-bit forms, sext, zext.h, orc.b and rev8 |
+| `vector-config` | vsetvli, vsetivli and vsetvl for every element size and group size, lengths, policies and illegal settings |
+| `vector-arith` | the integer vector instructions, .vv, .vx and .vi, with and without a mask |
+| `vector-other` | reductions, moves, merges, vid, vcpop, vfirst, mask logic and whole-register moves |
+| `vector-memory` | unit-stride, strided, mask and whole-register loads and stores, and a loop over a list |
 
 ### Not compared yet
 

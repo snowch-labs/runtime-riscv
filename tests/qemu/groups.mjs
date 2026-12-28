@@ -254,6 +254,106 @@ function misaligned() {
   return list;
 }
 
+// Vectors (V, VLEN 128) and the bit operations of Zbb. A vector case ends with VSNAP: vl, vtype
+// and vstart go to a5 to a7, and all 32 vector registers to the first 512 bytes of the area, so
+// the checksum covers them. Each case first loads its sources from vdata.
+const VSNAP = ['csrr a5, vstart', 'csrr a6, vl', 'csrr a7, vtype', 'la t6, area', 'vs8r.v v0, (t6)', 'addi t6, t6, 128', 'vs8r.v v8, (t6)',
+  'addi t6, t6, 128', 'vs8r.v v16, (t6)', 'addi t6, t6, 128', 'vs8r.v v24, (t6)'].map(line => '  ' + line).join('\n');
+const VFILL = ['vsetvli t0, x0, e64, m8, ta, ma', 'la t6, vdata', 'vle64.v v0, (t6)', 'addi t6, t6, 128', 'vle64.v v8, (t6)', 'addi t6, t6, 128',
+  'vle64.v v16, (t6)', 'addi t6, t6, 128', 'vle64.v v24, (t6)'].map(line => '  ' + line).join('\n');
+const VDATA = (() => { const r = random(99), pick = [0n, 1n, -1n, 0x7fn, 0x80n, 0x7fffn, 0x8000n, 0x7fffffffn, 0x80000000n, 0x7fffffffffffffffn, -0x8000000000000000n];
+  return '.balign 16\nvdata:\n' + Array.from({length: 64}, (_, i) => `  .dword ${hex(i % 5 === 0 ? r.pick(pick) : r.word())}`).join('\n') + '\n'; })();
+const SEWS = [8, 16, 32, 64], LMULS = ['mf8', 'mf4', 'mf2', 'm1', 'm2', 'm4', 'm8'];
+const vcase = (name, lines) => ({name, code: `${VFILL}\n${lines.map(line => '  ' + line).join('\n')}\n${VSNAP}`});
+// The settings that a case runs with: SEW, LMUL and vl (all, or 3).
+const SETTINGS = SEWS.flatMap(sew => ['m1', 'm2', ...(sew <= 32 ? ['mf2'] : [])].flatMap(lmul => [-1, 3].map(avl => ({sew, lmul, avl}))));
+const vset = ({sew, lmul, avl}, policy = 'tu, mu') => avl < 0 ? `vsetvli t0, x0, e${sew}, ${lmul}, ${policy}` : `li t1, ${avl}\n  vsetvli t0, t1, e${sew}, ${lmul}, ${policy}`;
+const label = ({sew, lmul, avl}) => `e${sew} ${lmul} vl ${avl < 0 ? 'max' : avl}`;
+
+function vconfig() {
+  const list = [];
+  for (const sew of SEWS) for (const lmul of LMULS) for (const avl of [0, 1, 2, 3, 5, 8, 16, 17, 33, 200, -1]) for (const policy of ['ta, ma', 'tu, mu'])
+    list.push(vcase(`vsetvli e${sew} ${lmul} ${policy} avl ${avl}`, [`li a0, ${avl}`, `vsetvli a1, a0, e${sew}, ${lmul}, ${policy}`]));
+  for (const sew of SEWS) for (const lmul of LMULS) {
+    list.push(vcase(`vsetvli x0 for the largest, e${sew} ${lmul}`, [`vsetvli a1, x0, e${sew}, ${lmul}, ta, ma`]));
+    list.push(vcase(`vsetvli x0, x0 keeps vl, e${sew} ${lmul}`, ['li a0, 3', `vsetvli a1, a0, e${sew}, ${lmul}, ta, ma`, `vsetvli x0, x0, e${sew}, ${lmul}, tu, ma`]));
+  }
+  for (const uimm of [0, 1, 2, 3, 4, 7, 15, 16, 31]) for (const sew of SEWS) list.push(vcase(`vsetivli ${uimm} e${sew}`, [`vsetivli a1, ${uimm}, e${sew}, m1, ta, ma`]));
+  for (const vtype of [0, 0x08, 0x10, 0x18, 0x19, 0x1a, 0x1b, 0x1d, 0x1e, 0x1f, 0xc0, 0xd8, 0x04, 0x20, 0x28, 0x38, 0x100, 0x8000000000000000n, 0x1d8])
+    for (const avl of [5, -1]) list.push(vcase(`vsetvl vtype ${hex(vtype)} avl ${avl}`, [`li a0, ${avl}`, `li a2, ${hex(vtype)}`, 'vsetvl a1, a0, a2']));
+  return list;
+}
+const VV = ['vadd', 'vsub', 'vminu', 'vmin', 'vmaxu', 'vmax', 'vand', 'vor', 'vxor', 'vsll', 'vsrl', 'vsra', 'vmseq', 'vmsne', 'vmsltu', 'vmslt', 'vmsleu', 'vmsle', 'vmul', 'vmulh', 'vmulhu'];
+const VX = [...VV, 'vrsub', 'vmsgtu', 'vmsgt'];
+const VI = ['vadd', 'vrsub', 'vand', 'vor', 'vxor', 'vsll', 'vsrl', 'vsra', 'vmseq', 'vmsne', 'vmsleu', 'vmsle', 'vmsgtu', 'vmsgt'];
+const SHIFTS = ['vsll', 'vsrl', 'vsra'];
+function varith() {
+  const list = [], r = random(7);
+  for (const set of SETTINGS) for (const masked of [false, true]) {
+    const m = masked ? ', v0.t' : '', name = `${label(set)}${masked ? ' masked' : ''}`;
+    for (const op of VV) list.push(vcase(`${op}.vv ${name}`, [vset(set), `${op}.vv v8, v16, v24${m}`]));
+    for (const op of VX) list.push(vcase(`${op}.vx ${name}`, [li('a0', r.pick(INTS)).trim(), vset(set), `${op}.vx v8, v16, a0${m}`]));
+    for (const op of VI) for (const n of SHIFTS.includes(op) ? [0, 1, 7, 31] : [0, 1, -1, 15, -16])
+      list.push(vcase(`${op}.vi ${n} ${name}`, [vset(set), `${op}.vi v8, v16, ${n}${m}`]));
+  }
+  return list;
+}
+const RED = ['vredsum', 'vredand', 'vredor', 'vredxor', 'vredminu', 'vredmin', 'vredmaxu', 'vredmax'];
+function vother() {
+  const list = [];
+  for (const set of SETTINGS) {
+    const name = label(set);
+    for (const masked of [false, true]) {
+      const m = masked ? ', v0.t' : '';
+      for (const op of RED) list.push(vcase(`${op}.vs ${name}${masked ? ' masked' : ''}`, [vset(set), `${op}.vs v8, v16, v24${m}`]));
+      list.push(vcase(`vcpop.m ${name}${m}`, [vset(set), `vcpop.m a0, v16${m}`]), vcase(`vfirst.m ${name}${m}`, [vset(set), `vfirst.m a0, v16${m}`]));
+      list.push(vcase(`vid.v ${name}${m}`, [vset(set), `vid.v v8${m}`]));
+    }
+    list.push(vcase(`vmv.x.s ${name}`, [vset(set), 'vmv.x.s a0, v16']), vcase(`vmv.s.x ${name}`, ['li a0, 0x123456789abcdef0', vset(set), 'vmv.s.x v8, a0']));
+    for (const op of ['vmandn', 'vmand', 'vmor', 'vmxor', 'vmorn', 'vmnand', 'vmnor', 'vmxnor']) list.push(vcase(`${op}.mm ${name}`, [vset(set), `${op}.mm v8, v16, v24`]));
+    list.push(vcase(`vmerge.vvm ${name}`, [vset(set), 'vmerge.vvm v8, v16, v24, v0']), vcase(`vmerge.vxm ${name}`, ['li a0, -3', vset(set), 'vmerge.vxm v8, v16, a0, v0']),
+      vcase(`vmerge.vim ${name}`, [vset(set), 'vmerge.vim v8, v16, 9, v0']), vcase(`vmv.v.v ${name}`, [vset(set), 'vmv.v.v v8, v24']),
+      vcase(`vmv.v.x ${name}`, ['li a0, -2', vset(set), 'vmv.v.x v8, a0']), vcase(`vmv.v.i ${name}`, [vset(set), 'vmv.v.i v8, -7']));
+  }
+  for (const n of [1, 2, 4, 8]) list.push(vcase(`vmv${n}r.v`, ['vsetvli t0, x0, e8, m1, ta, ma', `vmv${n}r.v v8, v16`]));
+  // A destination that is also a source.
+  for (const op of ['vadd.vv v16, v16, v24', 'vsub.vv v24, v16, v24', 'vredsum.vs v16, v16, v16', 'vmslt.vv v16, v16, v24', 'vmul.vv v8, v8, v8'])
+    list.push(vcase(op, ['vsetvli t0, x0, e32, m1, ta, ma', op]));
+  return list;
+}
+function vmemory() {
+  const list = [];
+  for (const set of SETTINGS) for (const eew of SEWS) {
+    // EMUL = EEW / SEW * LMUL must be from 1/8 to 8.
+    const l8 = {mf2: 4, m1: 8, m2: 16}[set.lmul], emul8 = eew * l8 / set.sew;
+    if (emul8 < 1 || emul8 > 64) continue;
+    const name = `${label(set)} eew ${eew}`;
+    for (const masked of [false, true]) {
+      const m = masked ? ', v0.t' : '';
+      list.push(vcase(`vle${eew}.v ${name}${m}`, [vset(set), 'la a0, middle', `vle${eew}.v v8, (a0)${m}`]));
+      list.push(vcase(`vse${eew}.v ${name}${m}`, [vset(set), 'la a0, middle', `vse${eew}.v v16, (a0)${m}`]));
+      for (const stride of [0, eew / 8, 2 * eew / 8, -eew / 8, 24])
+        list.push(vcase(`vlse${eew}.v ${name} stride ${stride}${m}`, [vset(set), 'la a0, middle', `li a1, ${stride}`, `vlse${eew}.v v8, (a0), a1${m}`]),
+          vcase(`vsse${eew}.v ${name} stride ${stride}${m}`, [vset(set), 'la a0, middle', `li a1, ${stride}`, `vsse${eew}.v v16, (a0), a1${m}`]));
+    }
+  }
+  for (const n of [1, 2, 4, 8]) {
+    for (const eew of SEWS) list.push(vcase(`vl${n}re${eew}.v`, ['la a0, middle', `vl${n}re${eew}.v v8, (a0)`]));
+    list.push(vcase(`vs${n}r.v`, ['la a0, middle', `vs${n}r.v v16, (a0)`]));
+  }
+  for (const avl of [1, 7, 8, 9, 100]) list.push(vcase(`vlm.v vl ${avl}`, [`li t1, ${avl}`, 'vsetvli t0, t1, e8, m1, ta, ma', 'la a0, middle', 'vlm.v v8, (a0)']),
+    vcase(`vsm.v vl ${avl}`, [`li t1, ${avl}`, 'vsetvli t0, t1, e8, m1, ta, ma', 'la a0, middle', 'vsm.v v16, (a0)']));
+  // The loop of a lesson: a list of any length, vl numbers in each round.
+  for (const length of [0, 1, 2, 3, 5, 9]) list.push(vcase(`a loop over ${length} numbers`, ['la a0, middle', `li a1, ${length}`, 'la a2, vdata',
+    '1: vsetvli t0, a1, e64, m1, ta, ma', 'vle64.v v1, (a2)', 'vadd.vv v1, v1, v1', 'vse64.v v1, (a0)', 'slli t1, t0, 3', 'add a0, a0, t1', 'add a2, a2, t1', 'sub a1, a1, t0', 'bnez a1, 1b']));
+  return list;
+}
+const ZBB = ['andn', 'orn', 'xnor', 'min', 'minu', 'max', 'maxu', 'rol', 'ror', 'rolw', 'rorw'];
+const ZBB_ONE = ['clz', 'ctz', 'cpop', 'clzw', 'ctzw', 'cpopw', 'sext.b', 'sext.h', 'zext.h', 'orc.b', 'rev8'];
+const zbb = () => [...ZBB.flatMap(both), ...reuse(ZBB),
+  ...ZBB_ONE.flatMap(op => [...INTS, 0x00ff00000000ff00n, 0x8000000000000001n, 0x10000n, 0x8000n, 0x80n].map(a => ({name: `${op} ${hex(a)}`, code: `${li('a0', a)}\n  ${op} a2, a0`}))),
+  ...immediate('rori', [0, 1, 7, 31, 32, 63]), ...immediate('roriw', [0, 1, 15, 31])];
+
 export const GROUPS = [
   {name: 'integer-add', covers: 'add, sub, addi, lui, auipc and their 32-bit forms', cases: () => [...ADD.flatMap(both), ...immediate('addi', IMMEDIATES), ...immediate('addiw', IMMEDIATES), ...reuse(ADD),
     ...[...[0, 1, 0x7ffff, 0x80000, 0xfffff], ...Array.from({length: 20}, (_, i) => 1 << i), ...Array.from({length: 20}, (_, i) => 0xfffff ^ 1 << i), 0x12345, 0xabcde, 0x55555, 0xaaaaa].flatMap(n => [{name: `lui ${n}`, code: `  lui a0, ${n}`}, {name: `auipc ${n}`, code: `  auipc a0, ${n}`}])]},
@@ -273,6 +373,11 @@ export const GROUPS = [
   {name: 'mixed-integer', covers: 'random mixtures of the integer and M instructions over all registers', cases: () => [1, 2, 3, 4, 5, 6].flatMap(seed => mixedInteger(seed, LONG))},
   {name: 'mixed-compressed', covers: 'random mixtures of 16-bit and 32-bit integer instructions', cases: () => [1, 2, 3, 4, 5, 6].flatMap(seed => mixedCompressed(seed, LONG))},
   {name: 'mixed-float', covers: 'random mixtures of the F and D instructions over all registers', cases: () => [1, 2, 3, 4, 5, 6].flatMap(seed => mixedFloat(seed, LONG))},
+  {name: 'zbb', covers: 'Zbb: andn, orn, xnor, min, max, rotations, clz, ctz, cpop, their 32-bit forms, sext, zext.h, orc.b and rev8', cpu: true, cases: zbb},
+  {name: 'vector-config', covers: 'V: vsetvli, vsetivli and vsetvl for every SEW and LMUL, lengths, policies and illegal settings', cpu: true, data: VDATA, area: AREA, cases: vconfig},
+  {name: 'vector-arith', covers: 'V: the integer instructions, .vv, .vx and .vi, with and without a mask, SEW 8 to 64, LMUL 1/2 to 2', cpu: true, data: VDATA, area: AREA, cases: varith},
+  {name: 'vector-other', covers: 'V: reductions, moves, merges, vid, vcpop, vfirst, mask logic and whole-register moves', cpu: true, data: VDATA, area: AREA, cases: vother},
+  {name: 'vector-memory', covers: 'V: unit-stride, strided, mask and whole-register loads and stores, with and without a mask, and a loop over a list', cpu: true, data: VDATA, area: AREA, cases: vmemory},
 ];
 const LONG = 600;                  // frame.mjs splits groups into programs of this many cases
 

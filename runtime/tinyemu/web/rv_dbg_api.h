@@ -79,3 +79,14 @@ EMSCRIPTEN_KEEPALIVE uint64_t *rv_csrs(void)
     c[5]=s->sepc; c[6]=s->scause; c[7]=s->stval; c[8]=s->stvec; c[9]=s->satp;
     return c;
 }
+
+/* The vector unit (riscv_vector.h): 32 registers of VLENB bytes, one after the other,
+   and its CSRs: 0 vl, 1 vtype, 2 vstart, 3 vlenb, 4 vcsr, 5 the VS field of mstatus. */
+EMSCRIPTEN_KEEPALIVE uint8_t *rv_vregs(void) { return &vu.v[0][0]; }
+EMSCRIPTEN_KEEPALIVE uint64_t *rv_vcsrs(void)
+{
+    static uint64_t c[6];
+    c[0] = vu.vl; c[1] = vu.vtype; c[2] = vu.vstart; c[3] = VLENB;
+    c[4] = vu.vxsat | vu.vxrm << 1; c[5] = vu.vs;
+    return c;
+}

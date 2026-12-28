@@ -758,3 +758,66 @@ test('after review: a program too large for the room has no file with source, an
   const two = await machine.build({files: [{name: 'big.s', text: big}]});
   assert.deepEqual([two.stage, two.messages.at(-1).file, two.messages.at(-1).line], ['link', null, 0]);
 });
+
+// Vectors and Zbb ("Vectors and Zbb" in INTERFACE.md). The qemu comparison checks each instruction;
+// these check what a page sees, and what Linux has to do for vectors.
+const bytes = register => Array.from(register);
+const dwords = (...numbers) => bytes(new Uint8Array(new BigUint64Array(numbers.map(BigInt)).buffer));
+test('a vector program runs, steps and gives its vector registers, vl and vtype', async () => {
+  const list = '.data\nx: .dword 1, 2, 3, 4, 5\n';
+  await build('.option arch, +v\n' + wrap('la a1, x', 'li a0, 5', '1: vsetvli t0, a0, e64, m1, ta, ma', 'vle64.v v1, (a1)', 'vadd.vv v1, v1, v1', 'vse64.v v1, (a1)',
+    'addi s1, s1, 1', 'slli t1, t0, 3', 'add a1, a1, t1', 'sub a0, a0, t0', 'bnez a0, 1b') + list);
+  const done = await machine.run({memory: [{label: 'x', length: 40}]});
+  assert.deepEqual([done.end, done.regs[9], done.vl, done.vtype, done.vregs.length, done.vregs[0].length], [{status: 0}, 3n, 1, 0xd8n, 32, 16]);
+  assert.deepEqual(bytes(done.memory[0].bytes), dwords(2, 4, 6, 8, 10));
+  assert.deepEqual(bytes(done.vregs[1]), dwords(10, 8));      // the place after vl keeps what it held
+  let state = await machine.step({restart: true});
+  while (state.ran !== 7) state = await machine.step({});
+  assert.deepEqual([state.vl, bytes(state.vregs[1])], [2, dwords(1, 2)]);
+});
+test('vector registers are null until the program uses vectors, and none of another program shows', async () => {
+  await build('.option arch, +v\n' + wrap('li a0, 2', 'vsetvli t0, a0, e64, m1, ta, ma', 'li t1, 77', 'vmv.v.x v3, t1'));
+  assert.equal((await machine.run({})).vregs[3][0], 77);
+  await build('.option arch, +v\n' + wrap('li s1, 1', 'li a0, 2', 'vsetvli t0, a0, e64, m1, ta, ma'));
+  const first = await machine.step({restart: true});
+  assert.deepEqual([first.vregs, first.vl, first.vtype], [null, null, null]);
+  await machine.step({});
+  const set = await machine.step({});
+  assert.deepEqual([set.vl, set.vregs.every(register => register.every(byte => byte === 0))], [2, true]);
+  await build(wrap('li s1, 1'));
+  assert.equal((await machine.run({})).vregs, null);
+});
+test('a vector load and store that meet pages Linux has not given yet go on where they stopped', async () => {
+  // .bss pages come at their first use. The store and the load cross from one page into the next.
+  await build('.option arch, +v\n' + wrap('la a0, room', 'li t1, 4096', 'add a0, a0, t1', 'addi a0, a0, -8', 'li a1, 4', 'vsetvli t0, a1, e64, m2, ta, ma',
+    'vid.v v2', 'vse64.v v2, (a0)', 'vle64.v v4, (a0)', 'vmv.x.s s1, v5', 'csrr s2, vstart') + '.bss\n.balign 4096\nroom: .zero 12288\n');
+  const done = await machine.run({});
+  assert.deepEqual([done.end, done.regs[9], done.regs[18], bytes(done.vregs[4]).concat(bytes(done.vregs[5]))], [{status: 0}, 2n, 0n, dwords(0, 1, 2, 3)]);
+});
+test('a system call discards the vector registers, as Linux does on every RISC-V processor', async () => {
+  // Linux fills them with ones and makes vtype illegal (riscv_v_vstate_discard), so a program sets vtype again after a call.
+  await build('.option arch, +v\n' + wrap('li a0, 2', 'vsetvli t0, a0, e64, m1, ta, ma', 'li t1, -5', 'vmv.v.x v9, t1', 'la a0, time', 'li a1, 0', 'li a7, 101', 'ecall',
+    'csrr s1, vtype', 'csrr s2, vl') + '.data\n.balign 8\ntime: .dword 0, 20000000\n');
+  const done = await machine.run({limit: 3000});
+  assert.deepEqual([done.end, done.regs[9], done.regs[18], done.vregs.every(register => register.every(byte => byte === 255))], [{status: 0}, 1n << 63n, 0n, true]);
+});
+test('two processes keep their own vector registers while Linux switches between them', async () => {
+  // Both spin long enough for the timer to switch between them, with different numbers in v9.
+  // The child ends with 3 times its number, 18, and the parent adds 15 for its own.
+  await build('.option arch, +v\n.globl _start\n_start:\n' + [...FORK, 'mv s3, a0', 'li a1, 2', 'vsetvli t0, a1, e64, m1, ta, ma', 'seqz t1, s3', 'addi t1, t1, 5', 'vmv.v.x v9, t1',
+    'li t2, 3000000', '1: addi t2, t2, -1', 'bnez t2, 1b', 'vredsum.vs v10, v9, v9', 'vmv.x.s s4, v10', 'bnez s3, 2f', 'mv a0, s4', 'li a7, 93', 'ecall',
+    '2: li a0, -1', 'la a1, status', 'li a2, 0', 'li a3, 0', 'li a7, 260', 'ecall', 'lw t3, status', 'srli t3, t3, 8', 'add a0, t3, s4', 'li a7, 93', 'ecall'].join('\n') +
+    '\n.data\n.balign 8\nstatus: .dword 0\n');
+  const done = await machine.run({limit: 30000});
+  assert.deepEqual(done.end, {status: 33});
+});
+test('Zbb works, and a vector instruction that the processor lacks stops the program with signal 4', async () => {
+  await build('.option arch, +zbb\n' + wrap('li t0, 182', 'cpop s1, t0', 'clz s2, t0', 'ctz s3, t0', 'li t1, 5', 'li t2, -3', 'max s4, t1, t2', 'rev8 s5, t0'));
+  const done = await machine.run({});
+  assert.deepEqual([done.regs[9], done.regs[18], done.regs[19], done.regs[20], done.regs[21]], [5n, 56n, 1n, 5n, 0xb600000000000000n]);
+  for (const line of ['vfadd.vv v1, v2, v3', 'vluxei64.v v1, (a0), v2', 'vlseg2e64.v v2, (a0)', 'vdiv.vv v1, v2, v3']) {
+    await build('.option arch, +v\n' + wrap('la a0, x', 'li a1, 2', 'vsetvli t0, a1, e64, m1, ta, ma', line) + '.data\nx: .zero 64\n');
+    const ended = await machine.run({});
+    assert.deepEqual([ended.end, ended.crash.line], [{signal: 4}, 7], line);
+  }
+});
