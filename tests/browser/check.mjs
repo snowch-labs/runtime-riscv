@@ -158,6 +158,17 @@ const steps = {
     const {memory} = await ask('run', {memory: [{label: 'list', length: 1}, {label: 'none', length: 1}]});
     assert.deepEqual([Object.values(memory[0].bytes), memory[1]], [[7], null]);
   },
+  async 'a program without Linux runs in a machine of its own, and Linux still works'() {
+    const source = '.globl _start\n_start:\n li t0, 0x10000000\n li t1, 79\n sb t1, 0(t0)\n' +
+      '1: lbu t2, 5(t0)\n andi t2, t2, 0x20\n beqz t2, 1b\n li t1, 75\n sb t1, 0(t0)\n li t0, 0x100000\n li t1, 0x5555\n sw t1, 0(t0)\n';
+    const built = await ask('build', {source, machine: 'bare'});
+    assert.ok(built.ok && built.code[0].address >= 0x80000000, built.out);
+    const done = await ask('run');
+    assert.deepEqual([done.out, done.end, 'mtime' in done.csrs], ['OK', {status: 0}, true]);
+    assert.equal((await ask('step')).ran, 3);
+    await ask('build', {source: '.globl _start\n_start: nop\n' + EXIT});
+    assert.deepEqual((await ask('run')).end, {status: 0});
+  },
   async 'typing, Ctrl+C and Stop'() {
     await visit(); await ask('start');
     await ask('build', {source: ECHO});
