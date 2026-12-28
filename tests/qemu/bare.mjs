@@ -94,25 +94,34 @@ const CASES = {
   'timer status': {body: ['li s0, 0x2004000', 'li t0, -1', 'sd t0, 0(s0)', 'csrr a0, mip', 'call hex', 'sd x0, 0(s0)', '8: csrr a0, mip', 'beqz a0, 8b', 'call hex',
     'li t0, 0x80', 'csrw mie, t0', 'wfi', 'csrr a0, mepc', 'call hex', 'li a0, 0', 'call off']},
   status: {body: ['li a0, 5', 'call off']},
+  // Ends with a loop, as many board programs do: the last bytes must still come out. Only the output is compared.
+  spin: {body: ['la a0, words', 'call text', 'j .'], data: 'words: .string "spin\\n"', spin: true},
+  'spin after fault': {body: ['la a0, words', 'call text', '.word 0'], data: 'words: .string "AB"', spin: true},
+  vectored: {body: ['la t0, table', 'ori t0, t0, 1', 'csrw mtvec, t0', 'csrr a0, mtvec', 'andi a0, a0, 3', 'call hex', 'li s0, 0x2004000', 'li s1, 0x200bff8', 'ld t0, 0(s1)', 'addi t0, t0, 500', 'sd t0, 0(s0)',
+    'li t0, 0x80', 'csrw mie, t0', 'csrsi mstatus, 8', '9: j 9b', '.balign 4', 'table:', '.rept 7', 'j wrong', '.endr', 'j handler', 'wrong:', 'li a0, 9', 'call off'],
+    handler: ['csrr a0, mcause', 'call hex', 'li a0, 0', 'call off']},
+  'set mtime': {body: ['li t0, 0x200bff8', 'li t1, 0x12345600', 'sd t1, 0(t0)', 'ld a0, 0(t0)', 'srli a0, a0, 8', 'call hex', 'li a0, 0', 'call off']},
+  'copy data': {body: ['la t0, kept', 'la t1, data_start', 'la t2, data_end', '10: bgeu t1, t2, 11f', 'lbu t3, 0(t0)', 'sb t3, 0(t1)', 'addi t0, t0, 1', 'addi t1, t1, 1', 'j 10b', '11: la a0, words', 'call text', 'li a0, 0', 'call off'],
+    data: 'words: .string "copied\\n"', script: 'SECTIONS\n{\n  . = 0x80000000;\n  .text : { *(.text) }\n  kept = 0x80040000;\n  . = 0x80080000;\n  data_start = .;\n  .data : AT(0x80040000) { *(.data) }\n  data_end = .;\n  . = ALIGN(16) + 0x4000;\n  stack_top = .;\n}\n'},
 };
 const source = ({body, handler = [], data}) => ['.text', '.globl _start', '_start:', '    la sp, stack_top', ...body.map(line => '    ' + line), ...(handler.length ? ['handler:', ...handler.map(line => '    ' + line)] : []), LIBRARY,
   ...(data ? ['.data', data] : []), ''].join('\n');
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'bare-')), at = name => path.join(folder, name);
-fs.writeFileSync(at('link.ld'), SCRIPT);
 const machine = await open();
 let failed = 0;
 for (const [name, given] of Object.entries(CASES)) {
   const text = source(given);
   fs.writeFileSync(at('main.s'), text);
+  fs.writeFileSync(at('link.ld'), given.script ?? SCRIPT);
   execFileSync(X + 'as', ['-march=rv64g', '-mabi=lp64d', '-mno-relax', '-o', at('main.o'), at('main.s')]);
   execFileSync(X + 'ld', ['--no-relax', '--no-warn-rwx-segments', '-T', at('link.ld'), '-o', at('main'), at('main.o')]);
-  const qemu = spawnSync(QEMU, ['-M', 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-serial', 'stdio', '-kernel', at('main')], {timeout: 20000});
-  const built = await machine.build({files: [{name: 'main.s', text}, {name: 'link.ld', text: SCRIPT}], machine: 'bare'});
+  const qemu = spawnSync(QEMU, ['-M', 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-serial', 'stdio', '-kernel', at('main')], {timeout: given.spin ? 3000 : 20000});
+  const built = await machine.build({files: [{name: 'main.s', text}, {name: 'link.ld', text: given.script ?? SCRIPT}], machine: 'bare'});
   if (!built.ok) { console.log(`${name}: does not build here\n${built.out}`); failed++; continue; }
-  const ran = await machine.run({limit: 20000});
+  const ran = await machine.run({limit: given.spin ? 300 : 20000});
   const mine = {out: ran.out.slice(0, 400), status: ran.end.status ?? JSON.stringify(ran.end)}, theirs = {out: qemu.stdout.toString().slice(0, 400), status: qemu.status ?? qemu.signal};
-  const same = mine.out === theirs.out && mine.status === theirs.status;
+  const same = mine.out === theirs.out && (given.spin || mine.status === theirs.status);
   if (!same) failed++;
   console.log(`${same ? 'same' : 'DIFFERENT'}: ${name}${same ? '' : `\n  here: ${JSON.stringify(mine)}\n  QEMU: ${JSON.stringify(theirs)}`}`);
 }

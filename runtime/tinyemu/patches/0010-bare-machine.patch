@@ -2,13 +2,15 @@ A machine without firmware or Linux
 
 A second machine for programs that start on their own, as on a board: memory at
 0x80000000, the CLINT, a 16550 serial port at 0x10000000 and the test device at 0x100000
-that turns it off, at the addresses of QEMU's virt machine. The serial port takes time
+that turns it off, at the addresses of QEMU's virt machine. mtvec has the vectored
+mode there, and a program may set mtime, as on QEMU. The serial port takes time
 to send a character, as a real one does. In that machine a load or store at an address
 with nothing there is an access fault, as on QEMU. The Linux machine does not change.
 raise_exception2 counts the traps, so the page can tell a fault without a handler.
 
 Licence: MIT, like the files it changes.
 ---
+
 
 --- a/riscv_cpu.c
 +++ b/riscv_cpu.c
@@ -45,7 +47,17 @@ Licence: MIT, like the files it changes.
          } else if (pr->is_ram) {
              phys_mem_set_dirty_bit(pr, paddr - pr->addr);
              tlb_idx = (addr >> PG_SHIFT) & (TLB_SIZE - 1);
-@@ -1058,6 +1070,7 @@ static void set_priv(RISCVCPUState *s, int priv)
+@@ -1004,7 +1016,8 @@ static int csr_write(RISCVCPUState *s, uint32_t csr, target_ulong val)
+         s->mie = (s->mie & ~mask) | (val & mask);
+         break;
+     case 0x305:
+-        s->mtvec = val & ~3;
++        /* the machine without Linux also has the vectored mode, as QEMU and the Pico 2 have */
++        s->mtvec = val & (rv_bare ? ~(target_ulong)2 : ~(target_ulong)3);
+         break;
+     case 0x306:
+         s->mcounteren = val & COUNTEREN_MASK;
+@@ -1058,6 +1071,7 @@ static void set_priv(RISCVCPUState *s, int priv)
  static void raise_exception2(RISCVCPUState *s, uint32_t cause,
                               target_ulong tval)
  {
@@ -53,10 +65,45 @@ Licence: MIT, like the files it changes.
      BOOL deleg;
      target_ulong causel;
      
+@@ -1131,7 +1145,10 @@ static void raise_exception2(RISCVCPUState *s, uint32_t cause,
+             (s->priv << MSTATUS_MPP_SHIFT);
+         s->mstatus &= ~MSTATUS_MIE;
+         set_priv(s, PRV_M);
+-        s->pc = s->mtvec;
++        s->pc = s->mtvec & ~(target_ulong)3;
++        /* vectored: an interrupt goes to its own place, 4 bytes for each cause */
++        if ((s->mtvec & 1) && (cause & CAUSE_INTERRUPT))
++            s->pc += 4 * (cause & 0x3f);
+     }
+ }
+ 
 
 --- a/riscv_machine.c
 +++ b/riscv_machine.c
-@@ -240,6 +240,98 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val,
+@@ -80,6 +80,7 @@ typedef struct RISCVMachine {
+                            10 MHz frequency */
+ 
+ uint64_t rv_time_skip; /* guest time skipped while idle */
++extern int rv_bare;     /* below: the machine without Linux */
+ 
+ static uint64_t rtc_get_real_time(RISCVMachine *s)
+ {
+@@ -227,6 +228,14 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val,
+ 
+     assert(size_log2 == 2);
+     switch(offset) {
++    case 0xbff8: case 0xbffc:
++        /* the machine without Linux lets a program set mtime, as QEMU does */
++        if (rv_bare) {
++            uint64_t now = rtc_get_time(m), want = offset == 0xbff8 ? (now & ~(uint64_t)0xffffffff) | val
++                : (now & 0xffffffff) | ((uint64_t)val << 32);
++            rv_time_skip += want - now;
++        }
++        break;
+     case 0x4000:
+         m->timecmp = (m->timecmp & ~0xffffffff) | val;
+         riscv_cpu_reset_mip(m->cpu_state, MIP_MTIP);
+@@ -240,6 +249,98 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val,
      }
  }
  
@@ -155,7 +202,7 @@ Licence: MIT, like the files it changes.
  static void plic_update_mip(RISCVMachine *s)
  {
      RISCVCPUState *cpu = s->cpu_state;
-@@ -837,6 +929,15 @@ static void riscv_machine_set_defaults(VirtMachineParams *p)
+@@ -837,6 +938,17 @@ static void riscv_machine_set_defaults(VirtMachineParams *p)
  
  static RISCVMachine *rv_machine;
  uint64_t rv_rdtime(void) { return rtc_get_time(rv_machine); }
@@ -168,10 +215,12 @@ Licence: MIT, like the files it changes.
 +    rv_bare_end = 0; rv_bare_code = 0;
 +}
 +uint64_t *rv_bare_timecmp(void) { return &rv_machine->timecmp; }
++/* The bytes whose time has come are sent. */
++void rv_bare_drain(void) { uart_update(rv_machine); }
  
  static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
  {
-@@ -873,6 +974,17 @@ static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
+@@ -873,6 +985,17 @@ static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
          /* XXX: should free resources */
          return NULL;
      }

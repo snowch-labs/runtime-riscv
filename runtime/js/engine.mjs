@@ -20,6 +20,7 @@ const MACHINES = {
     at: [[0x10000000, 0x10400000], [0x20000000, 0x20082000]], start: 0x10000000},
 };
 const BARE_SLICE = 100000;                        // instructions of a bare program between looks at the clock
+const MAX_IMAGE = 512 * 1024;                     // bytes that a program for another machine may put in memory
 // A file name: letters, digits, _ and -, then .s for assembly or .ld for the one linker script.
 const FILE_NAME = /^[A-Za-z_][\w-]{0,40}\.(s|ld)$/;
 const MAX_LINE = 1000;              // bytes in one typed line
@@ -150,7 +151,7 @@ export class Engine {
       }
       if (failed) return {ok: false, stage: 'assemble', messages: said(out), out, ms: now() - begin};
       const target = MACHINES[input.machine], own = input.machine !== 'linux';
-      const {ld, ...place} = await this.link('program', input, target.ld + (target.start && input.list.every(isAssembly) ? ` -Ttext-segment=0x${target.start.toString(16)}` : '')), {code, labels} = place;
+      const {ld, ...place} = await this.link('program', input, target.ld + (target.start && input.list.every(isAssembly) ? ` -Ttext=0x${target.start.toString(16)}` : '')), {code, labels} = place;
       if (full(ld)) return {ok: false, stage: 'memory', messages: [], out: out + ld.out, ms: now() - begin};
       if (ld.status) return {ok: false, stage: 'link', messages: said(ld.out), out: out + ld.out, ms: now() - begin};
       // A linker script can put a part where Linux cannot load a program, or outside the memory of the machine without it.
@@ -161,6 +162,13 @@ export class Engine {
         return {ok: false, stage: 'link', messages: [{line: 0, ...(input.single ? {} : {file: input.list.find(one => !isAssembly(one))?.name ?? null}), kind: 'error', text}], out: out + ld.out + text + '\n', ms: now() - begin};
       }
       const bytes = own ? await this.image(place.parts) : undefined;
+      // Where the file puts a part (AT in a script) must be inside the machine's memory too, and the image small.
+      const misplaced = bytes?.segments.find(({load, bytes: part}) => !target.at.some(([low, high]) => load >= low && load + part.length <= high));
+      if (misplaced) {
+        const text = `section ${misplaced.name} is loaded at 0x${misplaced.load.toString(16)}: a program ${{bare: 'without Linux ', pico2: 'for the Pico 2 '}[input.machine]}must be loaded ${target.at.map(([low, high]) => `from 0x${low.toString(16)} up to 0x${high.toString(16)}`).join(' or ')}`;
+        return {ok: false, stage: 'link', messages: [{line: 0, ...(input.single ? {} : {file: input.list.find(one => !isAssembly(one))?.name ?? null}), kind: 'error', text}], out: out + ld.out + text + '\n', ms: now() - begin};
+      }
+      if (bytes && bytes.segments.reduce((sum, part) => sum + part.bytes.length, 0) > MAX_IMAGE) return {ok: false, stage: 'size', messages: [], out: out + ld.out, ms: now() - begin};
       this.built = {...input.request, machine: input.machine, ...place, ...(bytes && {image: bytes})};
       const objects = inspect ? await this.inspect(input) : undefined;
       return {ok: true, messages: said(out + ld.out), out: out + ld.out, ms: now() - begin,
@@ -197,8 +205,10 @@ export class Engine {
 
   // The bytes that a bare program's file puts in memory, and its first instruction.
   async image(parts) {
-    const dump = await this.vm.run('objdump -f -h -s program', {room: 1 << 22});
-    if (dump.status) throw Error(`objdump could not read the program: ${dump.out}`);
+    // 512 KB of bytes are about 2.3 MB of objdump's text. A larger part fails at size after this.
+    if (parts.reduce((sum, part) => sum + part.size, 0) > 4 * MAX_IMAGE) return {entry: 0, segments: [{name: '', address: 0, load: 0, bytes: new Uint8Array(MAX_IMAGE + 1)}]};
+    const dump = await this.vm.run('objdump -f -h -s program', {room: 1 << 23});
+    if (dump.status || this.vm.cut) throw Error(`objdump could not read the program: ${dump.out.slice(0, 200)}`);
     return image(dump.out, parts);
   }
 
@@ -598,11 +608,12 @@ export class Engine {
     return {live, ...this.where(live ? bare.pc() : null), pc: live ? bare.pc() : null, regs: bare.regs(), fregs: bare.fregs(), fflags: bare.fflags(),
       ...bare.vectors(), csrs, out: bare.text(), cut: bare.cut, end: live ? null : bare.end, steps: this.steps, ...extra};
   }
-  bareEnded(extra) { if (this.bare) this.bare.live = false; return this.bare ? {...this.bareState(extra), end: {stopped: true}} : {...extra, end: {stopped: true}}; }
+  bareEnded(extra) { if (this.bare?.live) this.bare.done(); return this.bare ? {...this.bareState(extra), end: {stopped: true}} : {...extra, end: {stopped: true}}; }
   // Where a fault without a handler happened: mepc. mcause and mtval say what it was.
   bareCrash() {
-    const {mepc, mcause, mtval} = this.bare.csrs();
-    return {crash: {...this.where(mepc), past: !this.code.has(Number(mepc)), address: mepc, cause: Number(mcause), value: mtval}};
+    // An interrupt with no handler stops the machine at the instruction that it came before: that one did not run past.
+    const {mepc, mcause, mtval} = this.bare.csrs(), interrupt = mcause >> 63n === 1n;
+    return {crash: {...this.where(mepc), past: !interrupt && !this.code.has(Number(mepc)), address: mepc, cause: Number(mcause & 0xffn), ...(interrupt && {interrupt: true}), value: mtval}};
   }
   async bareRun(limit, wanted) {
     await this.bareLoad();
@@ -610,7 +621,7 @@ export class Engine {
     for (;;) {
       bare.run(BARE_SLICE);
       if (!bare.live) break;
-      if (now() - begin > limit) { bare.live = false; bare.end = {timeout: true}; break; }
+      if (now() - begin > limit) { bare.done(); bare.end = {timeout: true}; break; }
       await this.vm.breathe();
     }
     this.steps = Number(bare.csrs().instructions);
@@ -641,7 +652,7 @@ export class Engine {
         if (register !== undefined && index < 1) throw Error(`There is no register "${register}" to change.`);
         return {index, from: BigInt.asUintN(64, BigInt(from)), to};
       });
-      let changed = (trial.set ?? []).filter(one => this.put(one, true)).length, steps = 0;
+      let changed = (trial.set ?? []).filter(one => this.put(one, true)).length, steps = 0, turns = 0;
       while (bare.live && steps < maxSteps) {
         if (todo.length) {
           bare.run(1);
@@ -653,13 +664,13 @@ export class Engine {
           }
         } else bare.run(Math.min(BARE_SLICE, maxSteps - steps));
         steps = Number(bare.csrs().instructions);
-        if (!todo.length || steps % 256 === 0) { await this.vm.breathe(); if (now() - begin > limit) break; }
+        if (!todo.length || ++turns % 256 === 0) { await this.vm.breathe(); if (now() - begin > limit) break; }
       }
       const exited = !bare.live && bare.end.status !== undefined;
       results.push({regs: exited ? bare.regs() : null, changed, steps, entry, out: bare.text(),
         end: !bare.live ? bare.end : steps >= maxSteps ? {steps} : {timeout: true},
         ...(wanted && {memory: exited ? this.kept(wanted, (at, length) => bare.read(at, length)) : nothing(wanted).memory})});
-      bare.live = false;
+      if (bare.live) bare.done();
     }
     return results;
   }

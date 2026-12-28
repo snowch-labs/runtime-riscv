@@ -140,8 +140,10 @@ checks that the two agree. Add the group before a lesson depends on it.
 `tests/qemu/bare.mjs` runs programs for the machine without Linux (`machine: 'bare'`, see
 INTERFACE.md) here and on `qemu-system-riscv64 -M virt -bios none`. Each program prints what it
 found on the serial port: registers after arithmetic, CSRs, and `mcause`, `mepc` and `mtval` after
-an `ecall`, an illegal instruction, load, store and fetch faults, and timer interrupts. The output
-and the status must be the same. Two things differ on purpose and are not compared: this serial port
+an `ecall`, an illegal instruction, load, store and fetch faults, and timer interrupts, also vectored.
+One sets `mtime`, one copies `.data` from where `AT` loaded it, and two end with a loop or a fault, not
+at the test device: for those only the output is compared. Otherwise the output and the status must be
+the same. Two things differ on purpose and are not compared: this serial port
 takes time to send a byte, and memory that the file does not fill holds left-over bytes, where
 QEMU's loader clears it. QEMU also runs a few instructions on after the test device turns it off,
 so each program waits there.

@@ -97,6 +97,7 @@ extern uint64_t rv_time_skip;
 void rv_bare_restart(void);
 uint64_t *rv_bare_timecmp(void);
 void rv_bare_flush(void);
+void rv_bare_drain(void);
 /* Start again at entry: every register 0, machine mode, no trap handler, the vector unit off. */
 EMSCRIPTEN_KEEPALIVE void rv_bare_reset(double entry)
 {
@@ -131,10 +132,14 @@ EMSCRIPTEN_KEEPALIVE int rv_bare_run(int n)
         riscv_cpu_interp64(s, 1);
         dbg_mode = 0;
         if (rv_bare_end) { rv_bare_flush(); return 1; }
-        if (rv_traps != traps && !(s->mcause >> 63) && (s->mtvec == 0 || s->mepc == s->mtvec)) return 3;
+        /* a trap with no handler: an interrupt too, when mtvec is 0 */
+        if (rv_traps != traps && (s->mtvec == 0 || (!(s->mcause >> 63) && s->mepc == (s->mtvec & ~(uint64_t)3)))) { rv_bare_flush(); return 3; }
     }
+    rv_bare_drain();
     return 0;
 }
+/* The run is over in another way (a time limit, Stop): what the port holds goes out. */
+EMSCRIPTEN_KEEPALIVE void rv_bare_done(void) { rv_bare_flush(); }
 EMSCRIPTEN_KEEPALIVE int rv_bare_traps(void) { return rv_traps; }
 EMSCRIPTEN_KEEPALIVE int rv_bare_ended(void) { return rv_bare_end; }
 /* 0 mstatus 1 mie 2 mip 3 mtvec 4 mepc 5 mcause 6 mtval 7 mscratch 8 mtime 9 mtimecmp 10 instructions 11 the end code */

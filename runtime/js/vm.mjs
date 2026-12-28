@@ -308,12 +308,13 @@ export class Bare extends Core {
     for (const byte of bytes) { if (this.out.length < OUTPUT_LIMIT) this.out += String.fromCharCode(byte); else this.cut = true; }
   }
   text() { return new TextDecoder().decode(Uint8Array.from(this.out, c => c.charCodeAt(0))); }
-  // image: {entry, segments: [{address, bytes}]}
-  load({entry, segments}, seed = 1) {
+  // image: {entry, segments: [{load, bytes}]}. Each part goes where the file says it is loaded, as QEMU's
+  // loader puts it: for a part with AT in the script, that is not where the program uses it.
+  load({entry, segments}, seed = 0) {
     const ram = this.M._rv_bare_ram(), words = new Uint32Array(this.M.HEAPU8.buffer, ram, BARE_SIZE / 4);
-    let x = seed >>> 0 || 1;
+    let x = (seed ^ 0x9e3779b9) >>> 0 || 1;
     for (let i = 0; i < words.length; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; words[i] = x >>> 0; }
-    for (const {address, bytes} of segments) this.M.HEAPU8.set(bytes, ram + address - BARE_RAM);
+    for (const {load, bytes} of segments) this.M.HEAPU8.set(bytes, ram + load - BARE_RAM);
     this.M._rv_bare_reset(entry);
     this.out = ''; this.cut = false; this.live = true; this.end = null;
   }
@@ -323,8 +324,13 @@ export class Bare extends Core {
     if (!code) return;
     this.live = false;
     if (code === 1) { const how = this.M._rv_bare_ended(); this.end = how === 3 ? {reset: true} : {status: how === 2 ? Number(this.csrs().code) : 0}; }
-    else this.end = code === 2 ? {halted: true} : {fault: Number(this.csrs().mcause)};
+    else {
+      const {mcause} = this.csrs();
+      this.end = code === 2 ? {halted: true} : {fault: Number(mcause & 0xffn), ...(mcause >> 63n && {interrupt: true})};
+    }
   }
+  // The run ends without the test device: what the serial port still holds goes out, as it would.
+  done() { this.M._rv_bare_done(); this.live = false; }
   // How many traps were taken since the machine was made.
   traps() { return this.M._rv_bare_traps(); }
   csrs() {

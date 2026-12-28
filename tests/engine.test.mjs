@@ -881,18 +881,24 @@ test('without Linux: a timer interrupt comes at the instruction where it is due,
   // The loop counts in s3 until the handler has run once. mtime goes up by 1 every 16 instructions.
   const built = await bare(['la t0, handler', 'csrw mtvec, t0', 'li s0, 0x2004000', 'li s1, 0x200bff8', 'ld t0, 0(s1)', 'addi t0, t0, 100', 'sd t0, 0(s0)',
     'li t0, 0x80', 'csrw mie, t0', 'csrsi mstatus, 8', 'loop:', 'addi s3, s3, 1', 'beqz s2, loop', ...OFF,
-    'handler:', 'csrr s4, mepc', 'csrr s5, mcause', 'li s2, 1', 'li t0, -1', 'sd t0, 0(s0)', 'mret']);
+    'handler:', 'ld s6, 0(s1)', 'csrr s4, mepc', 'csrr s5, mcause', 'li s2, 1', 'ld s7, 0(s0)', 'li t0, -1', 'sd t0, 0(s0)', 'mret']);
   const runs = [await machine.run({}), await machine.run({})];
   const [done] = runs, loop = done.regs[20];
   assert.deepEqual(runs.map(one => one.regs[19]), [done.regs[19], done.regs[19]]);
-  assert.ok(done.regs[19] > 700n && done.regs[19] < 900n, String(done.regs[19]));
+  // The handler's first instruction sees mtime at mtimecmp: the interrupt came in the tick where it was due.
+  assert.equal(done.regs[22], done.regs[23]);
   assert.equal(done.regs[21], 0x8000000000000007n);
   assert.ok([0, 4].includes(Number(loop - BigInt(built.code.find(({line}) => line === 15).address))), 'mepc is in the loop');
   // Step to the interrupt: that step runs no instruction, and goes to the handler.
   let state = await machine.step({restart: true});
   while (!state.trap && state.live) state = await machine.step({});
   assert.deepEqual([state.trap, state.line, state.changed], [{cause: 7, interrupt: true}, 21, []]);
-  assert.equal(state.csrs.mepc, state.csrs.mepc & ~1n);
+  // Vectored: the timer's interrupt goes to mtvec + 4 × 7.
+  await bare(['la t0, table', 'ori t0, t0, 1', 'csrw mtvec, t0', 'li s0, 0x2004000', 'li s1, 0x200bff8', 'ld t0, 0(s1)', 'addi t0, t0, 20', 'sd t0, 0(s0)',
+    'li t0, 0x80', 'csrw mie, t0', 'csrsi mstatus, 8', 'j .', '.balign 4', 'table:', '.rept 7', 'j wrong', '.endr', 'j timer', 'wrong:', 'li a0, 2', 'j end', 'timer:', 'li a0, 1', 'end:', 'csrr s1, mtvec', ...OFF]);
+  const vectored = await machine.run({});
+  assert.deepEqual([vectored.regs[10], vectored.regs[9] & 3n], [1n, 1n]);
+  assert.ok(built.code.some(({address, line}) => BigInt(address) === state.csrs.mepc && [15, 16].includes(line)), 'mepc is an instruction of the loop');
 });
 test('without Linux: a wfi waits for the timer, or for ever', async () => {
   await bare(['li s0, 0x2004000', 'li s1, 0x200bff8', 'li t0, 50000', 'sd t0, 0(s0)', 'li t0, 0x80', 'csrw mie, t0', 'wfi', 'ld s2, 0(s1)', ...OFF]);
@@ -901,6 +907,35 @@ test('without Linux: a wfi waits for the timer, or for ever', async () => {
   assert.ok(woken.steps < 30, String(woken.steps));
   await bare(['wfi', ...OFF]);
   assert.deepEqual((await machine.run({})).end, {halted: true});
+});
+test('without Linux: the serial port sends its last bytes also when the program ends another way', async () => {
+  await bare(['la a0, text', ...send(true), 'j .'], '.data\ntext: .string "AB\\n"\n');
+  assert.deepEqual([(await machine.run({limit: 300})).out, (await machine.trials({trials: [{}], maxSteps: 5000}))[0].out], ['AB\n', 'AB\n']);
+  await bare(['la a0, text', ...send(true), '.word 0'], '.data\ntext: .string "AB"\n');
+  assert.equal((await machine.run({})).out, 'AB');
+  const running = machine.run({limit: 20000});
+  await new Promise(done => setTimeout(done, 10));
+  machine.stop();
+  await running;
+});
+test('without Linux: a part with AT is loaded there, and a program may set mtime', async () => {
+  // .data runs at 0x80080000 but is kept at 0x80040000, as in flash: the start code copies it.
+  const files = [{name: 'main.s', text: ['.text', '.globl _start', '_start:', 'la t0, kept', 'la t1, data_start', 'ld t2, 0(t0)', 'sd t2, 0(t1)', 'la t1, value', 'ld s1, 0(t1)',
+    'li t0, 0x200bff8', 'li t1, 7000', 'sd t1, 0(t0)', 'ld s2, 0(t0)', ...OFF, '.data', 'value: .dword 42', ''].join('\n')},
+    {name: 'link.ld', text: 'SECTIONS\n{\n  . = 0x80000000;\n  .text : { *(.text) }\n  kept = 0x80040000;\n  . = 0x80080000;\n  data_start = .;\n  .data : AT(0x80040000) { *(.data) }\n}\n'}];
+  assert.ok((await machine.build({files, machine: 'bare'})).ok);
+  const done = await machine.run({});
+  assert.equal(done.regs[9], 42n);
+  assert.ok(done.regs[18] >= 7000n && done.regs[18] < 7002n, String(done.regs[18]));
+  files[1].text = files[1].text.replace('AT(0x80040000)', 'AT(0x10000)');
+  const outside = await machine.build({files, machine: 'bare'});
+  assert.deepEqual([outside.ok, outside.stage], [false, 'link']);
+  assert.match(outside.messages[0].text, /is loaded at 0x10000/);
+});
+test('without Linux: an interrupt with no handler says so', async () => {
+  await bare(['li s0, 0x2004000', 'li t0, 100', 'sd t0, 0(s0)', 'li t0, 0x80', 'csrw mie, t0', 'csrsi mstatus, 8', 'j .']);
+  const done = await machine.run({});
+  assert.deepEqual([done.end, done.crash.cause, done.crash.interrupt, done.crash.past, done.crash.line], [{fault: 7, interrupt: true}, 7, true, false, 10]);
 });
 test('without Linux: a fault without a handler says where, and what', async () => {
   await bare(['li t0, 5', 'ld t1, 0(x0)', ...OFF]);
@@ -967,7 +1002,7 @@ test('pico2: builds for 32 bits, gives the image, and does not run here', async 
   assert.match(built.code.at(-1).text, /^c\.j /);
   await assert.rejects(machine.run({}), /runs on the board/);
   const plain = await machine.build({source: '.globl _start\n_start:\n nop\n', machine: 'pico2'});
-  assert.deepEqual([plain.ok, plain.image.entry], [true, 0x10000000 + plain.code[0].address - 0x10000000]);
+  assert.deepEqual([plain.ok, plain.image.entry, plain.code[0].address], [true, 0x10000000, 0x10000000]);
   const outside = await machine.build({files: [{name: 'blink.s', text}, {name: 'x.ld', text: 'SECTIONS { . = 0x80000000; .text : { *(.text) } }\n'}], machine: 'pico2'});
   assert.match(outside.messages[0].text, /for the Pico 2 must lie from 0x10000000 up to 0x10400000 or from 0x20000000 up to 0x20082000/);
   const wide = await machine.build({source: '.globl _start\n_start:\n ld t0, 0(t1)\n', machine: 'pico2'});

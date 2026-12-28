@@ -405,13 +405,15 @@ runs on `qemu-system-riscv64 -M virt -bios none -kernel program`:
 
 | Address | What |
 |---|---|
-| 0x80000000 | memory, 1 MB. Every part of the program must lie here, or the build fails at `link`, with "section ... is at ...". Without a linker script, `ld` puts the code at 0x80000000 and a little more |
-| 0x02000000 | the CLINT: `mtimecmp` at 0x02004000 and `mtime` at 0x0200bff8, 8 bytes each. Only loads and stores of 4 or 8 bytes. `mtime` goes up by 1 for every 16 instructions, and a `wfi` moves it on to `mtimecmp`. `mtimecmp` starts at the largest number, so no timer interrupt comes until a program sets it |
+| 0x80000000 | memory, 1 MB (QEMU's has 128 MB, so a stack at 0x88000000 is outside it here). Every part of the program must lie here, and be loaded here, or the build fails at `link`, with "section ... is at ..." or "... is loaded at ...". Without a linker script, `ld` puts the code at 0x80000000 |
+| 0x02000000 | the CLINT: `mtimecmp` at 0x02004000 and `mtime` at 0x0200bff8, 8 bytes each. Loads and stores of 4 or 8 bytes; one of 1 or 2 bytes reads 0 and changes nothing. `mtime` goes up by 1 for every 16 instructions, a `wfi` moves it on to `mtimecmp`, and a program may set it. `mtimecmp` starts at the largest number, so no timer interrupt comes until a program sets it. There is no `msip`, so no software interrupt |
 | 0x10000000 | a 16550 serial port, with registers of one byte. A byte written to register 0 is sent, and the page gets it as output |
 | 0x00100000 | the test device: a store of 0x5555 turns the machine off, and `end` is `{status: 0}`. 0x3333, with a number in the upper 16 bits, turns it off with that `status`. 0x7777 resets it: `{reset: true}` |
 
 - **A program starts** at its entry (`_start`), in machine mode, with every register 0, `sp` too. It sets
   its own stack. `mtvec` is 0, so a fault has no handler yet.
+- **Each part goes where the file loads it**, as QEMU's loader puts it: for a part with `AT` in the script, that is
+  the `AT` address, and the start code copies it to where the program uses it, as on a board with flash.
 - **Memory that the file does not fill**, such as `.bss` and the stack, holds left-over bytes, as on a board
   that was just switched on. They are the same on each run. A trial with `start: n` changes them, and fills
   every register, `sp` too, with other numbers. So a program that does not clear `.bss` fails such a trial.
@@ -422,16 +424,18 @@ runs on `qemu-system-riscv64 -M virt -bios none -kernel program`:
   FIFO is off. With bit 0 of register 2 set, the FIFO holds 16 bytes, and a byte that does not fit is lost.
   QEMU's port is always ready. Nothing is ever received, and the port gives no interrupts.
 - **Timer interrupts** work as the privileged manual says: `mie` bit 7, `mstatus` bit 3 and `mtvec`. The
-  interrupt comes at the instruction where `mtime` reaches `mtimecmp`. `mtvec` has only the direct mode.
-  The CLINT has no software interrupts, and there is no PLIC.
+  interrupt comes at the instruction where `mtime` reaches `mtimecmp`. `mtvec` has the direct and the
+  vectored mode: with bit 0 set, an interrupt goes to the base and 4 bytes for each number of its cause.
+  There is no PLIC.
 - **A load or store at an address with nothing there** is an access fault, as on QEMU.
 - **How a run ends,** in `end`: the test device gives `{status}` or `{reset: true}`, and `exited` is true for
-  `{status}`. `{halted: true}`: a `wfi` waits for an interrupt that cannot come. `{fault: cause}`: a trap that
-  was not an interrupt, while `mtvec` was 0 or at the handler's first instruction; `crash` says where. A
+  `{status}`. `{halted: true}`: a `wfi` waits for an interrupt that cannot come. `{fault: cause}`: a trap while `mtvec`
+  was 0, or a fault at the handler's first instruction; `crash` says where. For an interrupt with no handler,
+  `end` and `crash` also have `interrupt: true`, and `crash` names the instruction that it came before. A
   program that does none of these runs into the time limit, or `maxSteps` in a trial. A real board would
-  run on.
+  run on. However a run ends, what the serial port still holds is sent, as it would be.
 - **A state** also has `csrs`, and a step that took a trap has `trap`. `regs` are those at the end, also after
-  a fault. `steps` after `run` is the number of instructions that ran.
+  a fault. `steps` after `run` is the number of instructions that ran, and each trap that was taken counts as one more.
 - `trials` counts the instructions in `steps`; `regs` and `memory` are those when the test device turned the
   machine off, or `null`. `address` and `lines` are errors: such a program cannot be moved, and takes no input.
   `open`, `check`, `type` and the others for typed input are errors too.
@@ -440,7 +444,8 @@ runs on `qemu-system-riscv64 -M virt -bios none -kernel program`:
 **`machine: 'pico2'`** builds a program for the RISC-V cores of a Raspberry Pi Pico 2 (RP2350, Hazard3):
 RV32IMAC with Zicsr, Zifencei, Zba, Zbb, Zbs, Zbkb and Zcb. The cores also have Zcmp, which this assembler
 does not know. Every part must lie in its flash, from 0x10000000 up to 0x10400000, or in its SRAM, from
-0x20000000 up to 0x20082000. Without a linker script the code goes at 0x10000000. Such a program runs on the
+0x20000000 up to 0x20082000, and be loaded there. Without a linker script the code starts at 0x10000000 and the
+data follow it in flash, so a program that changes its data needs a script that puts `.data` in SRAM. Such a program runs on the
 board, not here: `run`, `step` and `trials` are errors. The reply to `build` has `image`:
 
 | Field | Meaning |
@@ -448,7 +453,8 @@ board, not here: `run`, `step` and `trials` are errors. The reply to `build` has
 | `entry` | the address of the first instruction |
 | `segments` | the parts that the file fills, in the order of their addresses: `name`, `address`, `load` (where the board keeps it: the script's `AT`, or `address`) and `bytes`, a `Uint8Array` |
 
-The page makes the file that the board takes, such as a UF2 file, from `image`. `labels`, `code`, `messages`
+The page makes the file that the board takes, such as a UF2 file, from `image`. The bytes of `image`, and of a
+program without Linux, are at most 512 KB, or the build fails at `size`. `labels`, `code`, `messages`
 and `inspect` work as for Linux, with 32-bit addresses.
 
 ## Limits
@@ -498,8 +504,9 @@ For a program without Linux, the engine makes a `Bare` with `Bare.create(factory
 
 | Member | What it must do |
 |---|---|
-| `load` | Fill the memory with left-over bytes from a seed, put the program's `image` there, and start again at its entry |
+| `load` | Fill the memory with left-over bytes from a seed, put each part of the program's `image` at its load address, and start again at its entry |
 | `run` | Up to n instructions. Then `live` is false when the program ended, and `end` says how |
+| `done` | End a run that did not end by itself: what the serial port holds goes out |
 | `traps`, `csrs` | How many traps were taken; the machine's CSRs, `mtime`, `mtimecmp`, the instructions that ran and the test device's code |
 | `pc`, `reg`, `regs`, `setReg`, `fregs`, `fflags`, `vectors` | As for a `VM` |
 | `read`, `poke` | Its memory at 0x80000000 |
