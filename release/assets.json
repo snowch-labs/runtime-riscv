@@ -3,23 +3,23 @@
   "built": [
     {
       "file": "rvemu.mjs",
-      "size": 17083,
-      "sha256": "1b42fde0563fb05a75c3b57261545a6d8b32a6496e54f462e75b741cf050d13e"
+      "size": 17333,
+      "sha256": "4ca10eb62910d3cc5dbdaa41278dfb43f314550315091024eece563ca5ef88d2"
     },
     {
       "file": "rvemu.wasm",
-      "size": 104905,
-      "sha256": "cd07827c2db27992c29622d5ded7d6eec8bd1486cb518f985cbe91349d7475cc"
+      "size": 114363,
+      "sha256": "94c4e65a2ab9ea2de618ba68ddb34b8d11974a7b14834a43c003e4cf29d69bdd"
     },
     {
       "file": "machine.json",
       "size": 291,
-      "sha256": "dfde39525d1454a43befa328e26ed75689b50a459dbbf410d6ab6d015c64d47c"
+      "sha256": "e80b9099ba2ebaefe746916ecf356688d391f1aeb544a7e17daf6765f16907d1"
     },
     {
       "file": "machine.gz",
-      "size": 3221114,
-      "sha256": "fa5add80738dbd705685971f7b42b8a02a9556017946315f0d757c70052af7ea"
+      "size": 3225007,
+      "sha256": "41cbcb4e27926e29a2fe3a3f58373b025872ed6e9deeb67a632c28ba37beaaa7"
     }
   ]
 }
