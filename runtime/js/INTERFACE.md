@@ -383,7 +383,11 @@ line such as `.option arch, +v` or `.option arch, +zbb`.
   `ctz`, `cpop`, their 32-bit forms, `sext.b`, `sext.h`, `zext.h`, `orc.b` and `rev8`.
 - A state gives the vector registers, `vl` and `vtype` (see "A state"). A step's `changed`
   names no vector register. Nothing can change them from the page.
-- `tests/qemu/compare.mjs` compares all of these with QEMU, the vector registers included.
+- `tests/qemu/compare.mjs` compares all of these with QEMU, the vector registers included. The engine tests check
+  that illegal encodings stop the program.
+- The device tree names `v`, so Linux's `AT_HWCAP` and `riscv_hwprobe` say that the processor has the whole vector
+  extension. A library that chooses vector code from them, such as one with a vector `strlen`, may use an instruction
+  that is not here and stop with signal 4. musl, the C library of the machine, does not.
 
 ## Limits
 

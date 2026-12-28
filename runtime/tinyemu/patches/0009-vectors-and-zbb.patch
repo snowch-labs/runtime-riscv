@@ -246,10 +246,10 @@ index e5845e9..43dafc3 100644
      
 diff --git a/riscv_vector.h b/riscv_vector.h
 new file mode 100644
-index 0000000..394fa1b
+index 0000000..b4fb786
 --- /dev/null
 +++ b/riscv_vector.h
-@@ -0,0 +1,520 @@
+@@ -0,0 +1,524 @@
 +/* SPDX-License-Identifier: MIT
 + * Copyright (c) 2026, the copyright holder named in LICENSE
 + *
@@ -602,7 +602,8 @@ index 0000000..394fa1b
 +        if (f6 == 0x27 && f3 == 3) {                 /* vmv<n>r.v: whole registers */
 +            int m = rs1 + 1, k;
 +            if (!vm || (m != 1 && m != 2 && m != 4 && m != 8) || !v_aligned(vd, m) || !v_aligned(vs2, m)) return V_ILLEGAL;
-+            for (k = vu.vstart; k < m * VLENB; k++) (&vu.v[vd][0])[k] = (&vu.v[vs2][0])[k];
++            /* vstart counts elements of SEW bits, so the copy starts at its byte. */
++            for (k = vu.vstart * (sew / 8); k < m * VLENB; k++) (&vu.v[vd][0])[k] = (&vu.v[vs2][0])[k];
 +            goto done;
 +        }
 +        if (f6 == 0x17) {                            /* vmerge and vmv.v.* */
@@ -631,7 +632,10 @@ index 0000000..394fa1b
 +                        f6 == 0x1a || f6 == 0x1b)) return V_ILLEGAL;              /* no .vi */
 +        if (!v_aligned(vs2, n) || (f3 == 0 && !v_aligned(rs1, n))) return V_ILLEGAL;
 +        if (mask_out) {
++            /* A mask may only overlap a source group in its lowest register (as QEMU checks). */
 +            if (vu.vstart) return V_ILLEGAL;
++            if (vd != vs2 && vd > vs2 && vd < vs2 + n) return V_ILLEGAL;
++            if (f3 == 0 && vd != rs1 && vd > rs1 && vd < rs1 + n) return V_ILLEGAL;
 +        } else if (!v_aligned(vd, n) || (!vm && vd == 0)) return V_ILLEGAL;
 +        for (i = vu.vstart; i < vl; i++) {
 +            if (!v_active(vm, i)) continue;

@@ -262,11 +262,15 @@ const VSNAP = ['csrr a5, vstart', 'csrr a6, vl', 'csrr a7, vtype', 'la t6, area'
 const VFILL = ['vsetvli t0, x0, e64, m8, ta, ma', 'la t6, vdata', 'vle64.v v0, (t6)', 'addi t6, t6, 128', 'vle64.v v8, (t6)', 'addi t6, t6, 128',
   'vle64.v v16, (t6)', 'addi t6, t6, 128', 'vle64.v v24, (t6)'].map(line => '  ' + line).join('\n');
 const VDATA = (() => { const r = random(99), pick = [0n, 1n, -1n, 0x7fn, 0x80n, 0x7fffn, 0x8000n, 0x7fffffffn, 0x80000000n, 0x7fffffffffffffffn, -0x8000000000000000n];
-  return '.balign 16\nvdata:\n' + Array.from({length: 64}, (_, i) => `  .dword ${hex(i % 5 === 0 ? r.pick(pick) : r.word())}`).join('\n') + '\n'; })();
+  // The first 16 bytes become v0, the mask: a fixed mix of ones and zeros, so a mask turns some elements off and leaves others on.
+  const mask = [0x5a3c96e1c3a5f00fn, 0x0ff0a55a3cc39669n];
+  return '.balign 16\nvdata:\n' + Array.from({length: 64}, (_, i) => `  .dword ${hex(i < 2 ? mask[i] : i % 5 === 0 ? r.pick(pick) : r.word())}`).join('\n') + '\n'; })();
 const SEWS = [8, 16, 32, 64], LMULS = ['mf8', 'mf4', 'mf2', 'm1', 'm2', 'm4', 'm8'];
 const vcase = (name, lines) => ({name, code: `${VFILL}\n${lines.map(line => '  ' + line).join('\n')}\n${VSNAP}`});
-// The settings that a case runs with: SEW, LMUL and vl (all, or 3).
-const SETTINGS = SEWS.flatMap(sew => ['m1', 'm2', ...(sew <= 32 ? ['mf2'] : [])].flatMap(lmul => [-1, 3].map(avl => ({sew, lmul, avl}))));
+// The settings that a case runs with: every SEW and LMUL that the processor has (SEW <= LMUL * 128), and vl
+// all or 3. With e8 and m8 vl is 128, so a mask is read in all its 128 bits.
+const EIGHTHS = {mf8: 1, mf4: 2, mf2: 4, m1: 8, m2: 16, m4: 32, m8: 64};
+const SETTINGS = SEWS.flatMap(sew => LMULS.filter(lmul => sew * 8 <= EIGHTHS[lmul] * 128).flatMap(lmul => [-1, 3].map(avl => ({sew, lmul, avl}))));
 const vset = ({sew, lmul, avl}, policy = 'tu, mu') => avl < 0 ? `vsetvli t0, x0, e${sew}, ${lmul}, ${policy}` : `li t1, ${avl}\n  vsetvli t0, t1, e${sew}, ${lmul}, ${policy}`;
 const label = ({sew, lmul, avl}) => `e${sew} ${lmul} vl ${avl < 0 ? 'max' : avl}`;
 
@@ -316,6 +320,13 @@ function vother() {
       vcase(`vmv.v.x ${name}`, ['li a0, -2', vset(set), 'vmv.v.x v8, a0']), vcase(`vmv.v.i ${name}`, [vset(set), 'vmv.v.i v8, -7']));
   }
   for (const n of [1, 2, 4, 8]) list.push(vcase(`vmv${n}r.v`, ['vsetvli t0, x0, e8, m1, ta, ma', `vmv${n}r.v v8, v16`]));
+  // vstart above 0: the elements before it keep what they held. vsetvli sets vstart to 0, so it is written after.
+  for (const [sew, start] of [[64, 1], [32, 2], [8, 5]])
+    for (const op of [`vle${sew}.v v8, (a0)`, `vse${sew}.v v16, (a0)`, 'vadd.vv v8, v16, v24', 'vmv.v.x v8, a0', 'vid.v v8', 'vmerge.vvm v8, v16, v24, v0', 'vmv1r.v v8, v16', 'vmv2r.v v8, v16'])
+      list.push(vcase(`vstart ${start}, e${sew}: ${op}`, ['la a0, middle', `vsetvli t0, x0, e${sew}, m2, ta, ma`, `csrwi vstart, ${start}`, op]));
+  // The fixed-point CSRs: what one writes, the others show.
+  for (const [csr, value] of [['vxrm', 3], ['vxrm', 1], ['vxsat', 1], ['vcsr', 7], ['vcsr', 2]])
+    list.push(vcase(`csrw ${csr}, ${value}`, ['vsetvli t0, x0, e8, m1, ta, ma', `li a0, ${value}`, `csrw ${csr}, a0`, 'csrr a1, vxrm', 'csrr a2, vxsat', 'csrr a3, vcsr']));
   // A destination that is also a source.
   for (const op of ['vadd.vv v16, v16, v24', 'vsub.vv v24, v16, v24', 'vredsum.vs v16, v16, v16', 'vmslt.vv v16, v16, v24', 'vmul.vv v8, v8, v8'])
     list.push(vcase(op, ['vsetvli t0, x0, e32, m1, ta, ma', op]));
@@ -325,7 +336,7 @@ function vmemory() {
   const list = [];
   for (const set of SETTINGS) for (const eew of SEWS) {
     // EMUL = EEW / SEW * LMUL must be from 1/8 to 8.
-    const l8 = {mf2: 4, m1: 8, m2: 16}[set.lmul], emul8 = eew * l8 / set.sew;
+    const l8 = EIGHTHS[set.lmul], emul8 = eew * l8 / set.sew;
     if (emul8 < 1 || emul8 > 64) continue;
     const name = `${label(set)} eew ${eew}`;
     for (const masked of [false, true]) {

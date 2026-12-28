@@ -787,7 +787,8 @@ test('vector registers are null until the program uses vectors, and none of anot
   await build(wrap('li s1, 1'));
   assert.equal((await machine.run({})).vregs, null);
 });
-test('a vector load and store that meet pages Linux has not given yet go on where they stopped', async () => {
+test('a vector load and store that meet pages Linux has not given yet end right, with vstart 0', async () => {
+  // That the elements before vstart are kept, the QEMU comparison checks with vstart written directly.
   // .bss pages come at their first use. The store and the load cross from one page into the next.
   await build('.option arch, +v\n' + wrap('la a0, room', 'li t1, 4096', 'add a0, a0, t1', 'addi a0, a0, -8', 'li a1, 4', 'vsetvli t0, a1, e64, m2, ta, ma',
     'vid.v v2', 'vse64.v v2, (a0)', 'vle64.v v4, (a0)', 'vmv.x.s s1, v5', 'csrr s2, vstart') + '.bss\n.balign 4096\nroom: .zero 12288\n');
@@ -802,14 +803,37 @@ test('a system call discards the vector registers, as Linux does on every RISC-V
   assert.deepEqual([done.end, done.regs[9], done.regs[18], done.vregs.every(register => register.every(byte => byte === 255))], [{status: 0}, 1n << 63n, 0n, true]);
 });
 test('two processes keep their own vector registers while Linux switches between them', async () => {
-  // Both spin long enough for the timer to switch between them, with different numbers in v9.
+  // Both spin long enough for the timer to switch between them, with different numbers in v9. Each prints a capital
+  // letter before its spin and a small one after it, so both capitals first show that the spins overlapped.
   // The child ends with 3 times its number, 18, and the parent adds 15 for its own.
-  await build('.option arch, +v\n.globl _start\n_start:\n' + [...FORK, 'mv s3, a0', 'li a1, 2', 'vsetvli t0, a1, e64, m1, ta, ma', 'seqz t1, s3', 'addi t1, t1, 5', 'vmv.v.x v9, t1',
-    'li t2, 3000000', '1: addi t2, t2, -1', 'bnez t2, 1b', 'vredsum.vs v10, v9, v9', 'vmv.x.s s4, v10', 'bnez s3, 2f', 'mv a0, s4', 'li a7, 93', 'ecall',
+  const say = register => ['li a0, 1', `mv a1, ${register}`, 'li a2, 1', 'li a7, 64', 'ecall'];
+  await build('.option arch, +v\n.globl _start\n_start:\n' + [...FORK, 'mv s3, a0', 'la s5, letters', 'bnez s3, 3f', 'addi s5, s5, 2', '3:', ...say('s5'),
+    'li a1, 2', 'vsetvli t0, a1, e64, m1, ta, ma', 'seqz t1, s3', 'addi t1, t1, 5', 'vmv.v.x v9, t1',
+    'li t2, 3000000', '1: addi t2, t2, -1', 'bnez t2, 1b', 'vredsum.vs v10, v9, v9', 'vmv.x.s s4, v10', 'addi s6, s5, 1', ...say('s6'), 'bnez s3, 2f', 'mv a0, s4', 'li a7, 93', 'ecall',
     '2: li a0, -1', 'la a1, status', 'li a2, 0', 'li a3, 0', 'li a7, 260', 'ecall', 'lw t3, status', 'srli t3, t3, 8', 'add a0, t3, s4', 'li a7, 93', 'ecall'].join('\n') +
-    '\n.data\n.balign 8\nstatus: .dword 0\n');
+    '\n.data\n.balign 8\nstatus: .dword 0\nletters: .ascii "PpCc"\n');
   const done = await machine.run({limit: 30000});
   assert.deepEqual(done.end, {status: 33});
+  assert.match(done.out, /^(PC|CP)(pc|cp)$/, 'the spins did not overlap, so this checked no switch');
+});
+test('illegal vector encodings stop the program with signal 4', async () => {
+  // Some are written as their number, because the assembler refuses them. Such a word has no source line,
+  // so for those the check is that the vsetvli before it ran (t0 holds 16) and the word stopped the program.
+  // A program never sees vectors off: Linux turns them on at the first vector instruction or CSR.
+  const cases = {
+    'vadd.vv v1, v2, v4 with groups of 2 (v1 is not the start of a group)': ['vsetvli t0, x0, e8, m2, ta, ma', 'vadd.vv v1, v2, v4'],
+    'vadd.vv v0, v8, v16, v0.t (a masked result in v0)': ['vsetvli t0, x0, e8, m1, ta, ma', '.4byte 0x00880057'],
+    'vrsub.vv, which does not exist': ['vsetvli t0, x0, e8, m1, ta, ma', '.4byte 0x0e8800d7'],
+    'vsub.vi, which does not exist': ['vsetvli t0, x0, e8, m1, ta, ma', '.4byte 0x0a82b0d7'],
+    'vadd.vv with vtype illegal': ['li a1, -1', 'slli a1, a1, 63', 'vsetvl t0, x0, a1', 'vadd.vv v1, v2, v3'],
+    'vmseq.vv v9, v8, v16 with groups of 2 (the mask inside a source group)': ['vsetvli t0, x0, e8, m2, ta, ma', 'vmseq.vv v9, v8, v16'],
+    'vredsum.vs with vstart above 0': ['vsetvli t0, x0, e8, m1, ta, ma', 'csrwi vstart, 1', 'vredsum.vs v1, v2, v3'],
+  };
+  for (const [name, lines] of Object.entries(cases)) {
+    await build('.option arch, +v\n' + wrap(...lines));
+    const ended = await machine.run({}), raw = lines.at(-1).startsWith('.4byte');
+    assert.deepEqual([ended.end, raw ? ended.regs[5] : ended.crash.line], [{signal: 4}, raw ? 16n : 3 + lines.length], name);
+  }
 });
 test('Zbb works, and a vector instruction that the processor lacks stops the program with signal 4', async () => {
   await build('.option arch, +zbb\n' + wrap('li t0, 182', 'cpop s1, t0', 'clz s2, t0', 'ctz s3, t0', 'li t1, 5', 'li t2, -3', 'max s4, t1, t2', 'rev8 s5, t0'));
