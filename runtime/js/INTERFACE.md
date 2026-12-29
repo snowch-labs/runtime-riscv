@@ -425,7 +425,9 @@ runs on `qemu-system-riscv64 -M virt -bios none -kernel program`:
   QEMU's port is always ready. Nothing is ever received, and the port gives no interrupts.
 - **Timer interrupts** work as the privileged manual says: `mie` bit 7, `mstatus` bit 3 and `mtvec`. The
   interrupt comes at the instruction where `mtime` reaches `mtimecmp`. `mtvec` has the direct and the
-  vectored mode: with bit 0 set, an interrupt goes to the base and 4 bytes for each number of its cause.
+  vectored mode: with bit 0 set, an interrupt goes to the base and 4 bytes for each number of its cause. A write with a
+  reserved mode (2 or 3) leaves `mtvec` as it was, as on QEMU. A program that sets `mtime` back does not slow the
+  serial port, and `mip` bit 7 is 1 exactly while `mtime` is at `mtimecmp` or past it.
   There is no PLIC.
 - **A load or store at an address with nothing there** is an access fault, as on QEMU.
 - **How a run ends,** in `end`: the test device gives `{status}` or `{reset: true}`, and `exited` is true for

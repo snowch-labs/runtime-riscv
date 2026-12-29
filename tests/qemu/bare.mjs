@@ -100,6 +100,10 @@ const CASES = {
   vectored: {body: ['la t0, table', 'ori t0, t0, 1', 'csrw mtvec, t0', 'csrr a0, mtvec', 'andi a0, a0, 3', 'call hex', 'li s0, 0x2004000', 'li s1, 0x200bff8', 'ld t0, 0(s1)', 'addi t0, t0, 500', 'sd t0, 0(s0)',
     'li t0, 0x80', 'csrw mie, t0', 'csrsi mstatus, 8', '9: j 9b', '.balign 4', 'table:', '.rept 7', 'j wrong', '.endr', 'j handler', 'wrong:', 'li a0, 9', 'call off'],
     handler: ['csrr a0, mcause', 'call hex', 'li a0, 0', 'call off']},
+  // mtime set back: the timer flag follows it, and the serial port still sends.
+  'mtime back': {body: ['li t0, 0x200bff8', 'li t1, 0x12345600', 'sd t1, 0(t0)', 'li a0, 97', 'call put', 'li s0, 0x2004000', 'li t1, 0x12345700', 'sd t1, 0(s0)',
+    '12: csrr t2, mip', 'andi t2, t2, 0x80', 'beqz t2, 12b', 'li t0, 0x200bff8', 'sd x0, 0(t0)', 'csrr a0, mip', 'srli a0, a0, 7', 'andi a0, a0, 1', 'call hex', 'li a0, 98', 'call put', 'li a0, 99', 'call put', 'li a0, 0', 'call off']},
+  'mtvec reserved': {body: ['la t0, off', 'csrw mtvec, t0', 'li t1, 2', 'or t1, t0, t1', 'csrw mtvec, t1', 'csrr a0, mtvec', 'sub a0, a0, t0', 'call hex', 'li a0, 0', 'call off']},
   'set mtime': {body: ['li t0, 0x200bff8', 'li t1, 0x12345600', 'sd t1, 0(t0)', 'ld a0, 0(t0)', 'srli a0, a0, 8', 'call hex', 'li a0, 0', 'call off']},
   'copy data': {body: ['la t0, kept', 'la t1, data_start', 'la t2, data_end', '10: bgeu t1, t2, 11f', 'lbu t3, 0(t0)', 'sb t3, 0(t1)', 'addi t0, t0, 1', 'addi t1, t1, 1', 'j 10b', '11: la a0, words', 'call text', 'li a0, 0', 'call off'],
     data: 'words: .string "copied\\n"', script: 'SECTIONS\n{\n  . = 0x80000000;\n  .text : { *(.text) }\n  kept = 0x80040000;\n  . = 0x80080000;\n  data_start = .;\n  .data : AT(0x80040000) { *(.data) }\n  data_end = .;\n  . = ALIGN(16) + 0x4000;\n  stack_top = .;\n}\n'},

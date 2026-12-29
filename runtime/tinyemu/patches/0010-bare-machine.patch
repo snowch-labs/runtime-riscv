@@ -47,17 +47,18 @@ Licence: MIT, like the files it changes.
          } else if (pr->is_ram) {
              phys_mem_set_dirty_bit(pr, paddr - pr->addr);
              tlb_idx = (addr >> PG_SHIFT) & (TLB_SIZE - 1);
-@@ -1004,7 +1016,8 @@ static int csr_write(RISCVCPUState *s, uint32_t csr, target_ulong val)
+@@ -1004,7 +1016,9 @@ static int csr_write(RISCVCPUState *s, uint32_t csr, target_ulong val)
          s->mie = (s->mie & ~mask) | (val & mask);
          break;
      case 0x305:
 -        s->mtvec = val & ~3;
 +        /* the machine without Linux also has the vectored mode, as QEMU and the Pico 2 have */
-+        s->mtvec = val & (rv_bare ? ~(target_ulong)2 : ~(target_ulong)3);
++        if (!rv_bare) s->mtvec = val & ~3;
++        else if ((val & 3) < 2) s->mtvec = val;   /* a reserved mode leaves mtvec as it was, as on QEMU */
          break;
      case 0x306:
          s->mcounteren = val & COUNTEREN_MASK;
-@@ -1058,6 +1071,7 @@ static void set_priv(RISCVCPUState *s, int priv)
+@@ -1058,6 +1072,7 @@ static void set_priv(RISCVCPUState *s, int priv)
  static void raise_exception2(RISCVCPUState *s, uint32_t cause,
                               target_ulong tval)
  {
@@ -65,7 +66,7 @@ Licence: MIT, like the files it changes.
      BOOL deleg;
      target_ulong causel;
      
-@@ -1131,7 +1145,10 @@ static void raise_exception2(RISCVCPUState *s, uint32_t cause,
+@@ -1131,7 +1146,10 @@ static void raise_exception2(RISCVCPUState *s, uint32_t cause,
              (s->priv << MSTATUS_MPP_SHIFT);
          s->mstatus &= ~MSTATUS_MIE;
          set_priv(s, PRV_M);
@@ -80,15 +81,25 @@ Licence: MIT, like the files it changes.
 
 --- a/riscv_machine.c
 +++ b/riscv_machine.c
-@@ -80,6 +80,7 @@ typedef struct RISCVMachine {
+@@ -80,6 +80,8 @@ typedef struct RISCVMachine {
                             10 MHz frequency */
  
  uint64_t rv_time_skip; /* guest time skipped while idle */
++uint64_t rv_mtime_set;  /* what a program of the machine without Linux added to mtime by setting it */
 +extern int rv_bare;     /* below: the machine without Linux */
  
  static uint64_t rtc_get_real_time(RISCVMachine *s)
  {
-@@ -227,6 +228,14 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val,
+@@ -95,7 +97,7 @@ static uint64_t rtc_get_time(RISCVMachine *m)
+     if (m->rtc_real_time) {
+         val = rtc_get_real_time(m) - m->rtc_start_time;
+     } else {
+-        val = riscv_cpu_get_cycles(m->cpu_state) / RTC_FREQ_DIV + rv_time_skip;
++        val = riscv_cpu_get_cycles(m->cpu_state) / RTC_FREQ_DIV + rv_time_skip + rv_mtime_set;
+     }
+     //    printf("rtc_time=%" PRId64 "\n", val);
+     return val;
+@@ -227,6 +229,14 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val,
  
      assert(size_log2 == 2);
      switch(offset) {
@@ -97,13 +108,13 @@ Licence: MIT, like the files it changes.
 +        if (rv_bare) {
 +            uint64_t now = rtc_get_time(m), want = offset == 0xbff8 ? (now & ~(uint64_t)0xffffffff) | val
 +                : (now & 0xffffffff) | ((uint64_t)val << 32);
-+            rv_time_skip += want - now;
++            rv_mtime_set += want - now;
 +        }
 +        break;
      case 0x4000:
          m->timecmp = (m->timecmp & ~0xffffffff) | val;
          riscv_cpu_reset_mip(m->cpu_state, MIP_MTIP);
-@@ -240,6 +249,98 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val,
+@@ -240,6 +250,100 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val,
      }
  }
  
@@ -127,9 +138,11 @@ Licence: MIT, like the files it changes.
 +static BareUart uart;
 +void rv_bare_out(uint8_t c);           /* rv_main.c: to the page */
 +
++/* The port's own clock: the time that passed, whatever a program set mtime to. */
++static uint64_t uart_time(RISCVMachine *m) { return rtc_get_time(m) - rv_mtime_set; }
 +static void uart_update(RISCVMachine *m)
 +{
-+    uint64_t now = rtc_get_time(m);
++    uint64_t now = uart_time(m);
 +    while (uart.busy && now >= uart.done) {
 +        if (uart.n) {
 +            rv_bare_out(uart.q[0]);
@@ -172,7 +185,7 @@ Licence: MIT, like the files it changes.
 +    switch (offset) {
 +    case 0:
 +        if (uart.lcr & 0x80) { uart.dll = c; break; }
-+        if (!uart.busy) { rv_bare_out(c); uart.busy = 1; uart.done = rtc_get_time(m) + UART_TICKS; }
++        if (!uart.busy) { rv_bare_out(c); uart.busy = 1; uart.done = uart_time(m) + UART_TICKS; }
 +        else if (uart.n < (uart.fcr & 1 ? 16 : 1)) uart.q[uart.n++] = c;
 +        else if (!(uart.fcr & 1)) uart.q[0] = c;
 +        break;
@@ -202,7 +215,7 @@ Licence: MIT, like the files it changes.
  static void plic_update_mip(RISCVMachine *s)
  {
      RISCVCPUState *cpu = s->cpu_state;
-@@ -837,6 +938,17 @@ static void riscv_machine_set_defaults(VirtMachineParams *p)
+@@ -837,6 +941,17 @@ static void riscv_machine_set_defaults(VirtMachineParams *p)
  
  static RISCVMachine *rv_machine;
  uint64_t rv_rdtime(void) { return rtc_get_time(rv_machine); }
@@ -210,7 +223,7 @@ Licence: MIT, like the files it changes.
 +void rv_bare_restart(void)
 +{
 +    rv_machine->timecmp = ~(uint64_t)0;
-+    rv_time_skip = 0;
++    rv_time_skip = 0; rv_mtime_set = 0;
 +    memset(&uart, 0, sizeof uart);
 +    rv_bare_end = 0; rv_bare_code = 0;
 +}
@@ -220,7 +233,7 @@ Licence: MIT, like the files it changes.
  
  static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
  {
-@@ -873,6 +985,17 @@ static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
+@@ -873,6 +988,17 @@ static VirtMachine *riscv_machine_init(const VirtMachineParams *p)
          /* XXX: should free resources */
          return NULL;
      }

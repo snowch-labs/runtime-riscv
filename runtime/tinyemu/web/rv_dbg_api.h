@@ -122,7 +122,8 @@ EMSCRIPTEN_KEEPALIVE int rv_bare_run(int n)
     while (n-- > 0) {
         int traps = rv_traps;
         uint64_t now = rv_rdtime();
-        if (now >= *cmp) s->mip |= MIP_MTIP;
+        /* MTIP is mtime >= mtimecmp, also after a program set mtime back */
+        if (now >= *cmp) s->mip |= MIP_MTIP; else s->mip &= ~MIP_MTIP;
         if (s->power_down_flag) {
             if (s->mip & s->mie) s->power_down_flag = FALSE;
             else if ((s->mie & MIP_MTIP) && *cmp != ~(uint64_t)0) { rv_time_skip += *cmp - now; n++; continue; }

@@ -153,6 +153,8 @@ export class Engine {
       const target = MACHINES[input.machine], own = input.machine !== 'linux';
       const {ld, ...place} = await this.link('program', input, target.ld + (target.start && input.list.every(isAssembly) ? ` -Ttext=0x${target.start.toString(16)}` : '')), {code, labels} = place;
       if (full(ld)) return {ok: false, stage: 'memory', messages: [], out: out + ld.out, ms: now() - begin};
+      // A program of some MB does not fit in the machine's own disk.
+      if (ld.status && /No space left on device/.test(ld.out)) return {ok: false, stage: 'size', messages: [], out: out + ld.out, ms: now() - begin};
       if (ld.status) return {ok: false, stage: 'link', messages: said(ld.out), out: out + ld.out, ms: now() - begin};
       // A linker script can put a part where Linux cannot load a program, or outside the memory of the machine without it.
       const outside = place.parts.find(({address, size}) => size > 0 && !target.at.some(([low, high]) => address >= low && address + size <= high));
@@ -162,13 +164,13 @@ export class Engine {
         return {ok: false, stage: 'link', messages: [{line: 0, ...(input.single ? {} : {file: input.list.find(one => !isAssembly(one))?.name ?? null}), kind: 'error', text}], out: out + ld.out + text + '\n', ms: now() - begin};
       }
       const bytes = own ? await this.image(place.parts) : undefined;
-      // Where the file puts a part (AT in a script) must be inside the machine's memory too, and the image small.
+      // The image must be small, and where the file puts a part (AT in a script) inside the machine's memory too.
+      if (bytes && bytes.segments.reduce((sum, part) => sum + part.bytes.length, 0) > MAX_IMAGE) return {ok: false, stage: 'size', messages: [], out: out + ld.out, ms: now() - begin};
       const misplaced = bytes?.segments.find(({load, bytes: part}) => !target.at.some(([low, high]) => load >= low && load + part.length <= high));
       if (misplaced) {
         const text = `section ${misplaced.name} is loaded at 0x${misplaced.load.toString(16)}: a program ${{bare: 'without Linux ', pico2: 'for the Pico 2 '}[input.machine]}must be loaded ${target.at.map(([low, high]) => `from 0x${low.toString(16)} up to 0x${high.toString(16)}`).join(' or ')}`;
         return {ok: false, stage: 'link', messages: [{line: 0, ...(input.single ? {} : {file: input.list.find(one => !isAssembly(one))?.name ?? null}), kind: 'error', text}], out: out + ld.out + text + '\n', ms: now() - begin};
       }
-      if (bytes && bytes.segments.reduce((sum, part) => sum + part.bytes.length, 0) > MAX_IMAGE) return {ok: false, stage: 'size', messages: [], out: out + ld.out, ms: now() - begin};
       this.built = {...input.request, machine: input.machine, ...place, ...(bytes && {image: bytes})};
       const objects = inspect ? await this.inspect(input) : undefined;
       return {ok: true, messages: said(out + ld.out), out: out + ld.out, ms: now() - begin,
@@ -666,11 +668,10 @@ export class Engine {
         steps = Number(bare.csrs().instructions);
         if (!todo.length || ++turns % 256 === 0) { await this.vm.breathe(); if (now() - begin > limit) break; }
       }
-      const exited = !bare.live && bare.end.status !== undefined;
-      results.push({regs: exited ? bare.regs() : null, changed, steps, entry, out: bare.text(),
-        end: !bare.live ? bare.end : steps >= maxSteps ? {steps} : {timeout: true},
-        ...(wanted && {memory: exited ? this.kept(wanted, (at, length) => bare.read(at, length)) : nothing(wanted).memory})});
+      const exited = !bare.live && bare.end.status !== undefined, end = !bare.live ? bare.end : steps >= maxSteps ? {steps} : {timeout: true};
       if (bare.live) bare.done();
+      results.push({regs: exited ? bare.regs() : null, changed, steps, entry, out: bare.text(), end,
+        ...(wanted && {memory: exited ? this.kept(wanted, (at, length) => bare.read(at, length)) : nothing(wanted).memory})});
     }
     return results;
   }
