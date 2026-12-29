@@ -36,8 +36,8 @@ when it ends a request (below).
 | `start` | none | `load`, `restore`: times in milliseconds |
 | `build` | `source`, or `files` (see "Several files"); `inspect`; `machine`: `linux` if not given, `bare` or `pico2` (see "Without Linux") | `ok`, `out`, `messages`, `code`, `labels`, and `objects` and `program` with `inspect`, and `image` for `pico2`; when it fails, `stage` in place of `code` and `labels`: `assemble`, `link`, `size`, `memory` or `stopped` |
 | `run` | `limit` in milliseconds, 5000 if not given; `memory` | a state, with `memory` if asked |
-| `step` | `restart`: true to begin again | a state, after one instruction |
-| `trials` | `trials`; `limit` in milliseconds, 3000 if not given; `maxSteps`, 300,000 if not given; `memory` | a list of `regs`, `out`, `end`, `changed`, `steps`, `entry`, and `memory` if asked, one for each trial |
+| `step` | `restart`: true to begin again; `thread`, `threads`, `stores` and `drain` (see "Threads") | a state, after one instruction |
+| `trials` | `trials`; `limit` in milliseconds, 3000 if not given; `maxSteps`, 300,000 if not given; `memory` | a list of `regs`, `out`, `end`, `changed`, `steps`, `entry`, and `memory` if asked, one for each trial; `threads` for a trial with threads |
 | `open` | `seconds`, 10 if not given; `turnMs` | an answer. Starts the program so that the page can type into it |
 | `type` | `line`, `turnMs` | an answer. Types one line and Enter |
 | `more` | `turnMs` | an answer. Lets a program go on whose last answer was `run` |
@@ -45,6 +45,7 @@ when it ends a request (below).
 | `close` | none | an answer. Ends the program |
 | `check` | `sets`, a list of `{lines, end}`; `seconds`; `outputMax` | a list of answers, one for each set |
 | `read` | `address`; `length`, 1 to 4096 | `address`, `bytes`. Memory of a paused program |
+| `translate` | `address`; `map` | `address`, `satp`, `mode`, `root`, `walk`, `physical`, `pageSize`, `fault`. How the processor finds the real memory of a paused program's address. See "Page tables" |
 | `interrupt` | `turnMs` | `interrupted`, `ended`, and `answer` for a program that `open` started. Ctrl+C |
 | `stop` | none | `stopped`: whether there was a request to end |
 | `restore` | none | nothing. Puts the machine back as it was when it started |
@@ -180,12 +181,12 @@ for the learner. Course and frame must have the same origin.
 |---|---|
 | `hello` | `runtime`, `version`, `saved`, `kept`, `storage`, `keep`, `sets` and `features` |
 | `start` | Starts the machine. Sends `{id, progress: [n, 100]}`. Gives `saved`, `kept`, `storage`, `status`, `checked` and `times` |
-| `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `read`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
+| `build`, `run`, `step`, `trials`, `open`, `type`, `more`, `end`, `close`, `check`, `read`, `translate`, `interrupt` | The requests above, with the same data and replies. They need a `start` first |
 | `stop` | Ends the machine, or a start that is not done. The program is gone, and saved files stay. A request that ran, `start` too, fails with `Stopped`. To end only what runs, use `interrupt` |
 | `status`, `usage`, `estimate` | What the site says of this version; what is kept; how much room there is |
 | `save`, `verify`, `remove`, `keep` | Save for offline use, check the copy, remove it, turn keeping on or off. All but `verify` need a click by the learner |
 
-`features` is `assembly`, `console`, `interrupt`, `network`, `memory`, `files`, `floats`, `vectors` and `bare`. **Look there before using a
+`features` is `assembly`, `console`, `interrupt`, `network`, `memory`, `files`, `floats`, `vectors`, `bare`, `threads`, `pages` and `traps`. **Look there before using a
 command,** and ignore fields that you do not know: a later version can have more of both.
 
 `start` gets every file of the machine, about 3.4 MB. After it nothing needs the network.
@@ -238,11 +239,13 @@ only then any other file.
 | `changed` | the numbers of the registers that the step changed (`step` only) |
 | `csrs` | a program without Linux only: `mstatus`, `mie`, `mip`, `mtvec`, `mepc`, `mcause`, `mtval`, `mscratch`, `mtime` and `mtimecmp`, each an unsigned BigInt. See "Without Linux" |
 | `trap` | a program without Linux only, and only when the step took a trap: `cause`, the low bits of `mcause`, and `interrupt`. A step that takes an interrupt runs no instruction: it goes to the handler |
+| `thread`, `threads` | the thread that ran, and every thread: see "Threads" (`step` with threads only) |
 | `out`, `cut` | what the program printed; whether it was too long to keep |
 | `end` | `null` while it runs, then `{status}`, `{signal}`, `{timeout: true}` or `{stopped: true}`. With `memory: true` beside the first two when Linux ran out of memory. A program without Linux has no `signal`, and can also end with `{halted: true}`, `{fault}` or `{reset: true}` |
 | `memory` | the memory when it asked to exit (`run` only, and only if asked) |
 | `exited` | it asked to exit, and did not crash |
-| `crash` | after a crash: `line` (and `file`), `past` (it ran past its last instruction) and `address`. Without Linux also `cause` and `value`: `mcause` and `mtval` |
+| `crash` | after a crash: `line` (and `file`), `past` (it ran past its last instruction), `address`, and `cause` and `value` of the trap that ended it: with Linux see "Traps", without Linux `mcause` and `mtval` |
+| `traps` | what the step made the processor give to Linux (`step` only, with Linux): a list of `{cause, interrupt, value}`. See "Traps" |
 
 Every register but `sp` is 0 when a program starts. Linux leaves old values
 there; the runtime clears them.
@@ -458,6 +461,109 @@ board, not here: `run`, `step` and `trials` are errors. The reply to `build` has
 The page makes the file that the board takes, such as a UF2 file, from `image`. The bytes of `image`, and of a
 program without Linux, are at most 512 KB, or the build fails at `size`. `labels`, `code`, `messages`
 and `inspect` work as for Linux, with 32-bit addresses.
+## Traps
+
+Look for `traps` in `features` first. v0.1.0-rc.5 and earlier do not have it.
+
+When an instruction cannot go on in the program, the processor stops it and jumps into Linux: a trap.
+Linux then does the work and comes back, or ends the program with a signal. `traps` in a step's state
+lists the traps of that step, at most four, as the processor gave them: `cause` (its number, as in the
+`scause` register), `interrupt` (true for an interrupt, such as the timer's) and `value` (what
+`stval` held, such as the address of a page fault, as an unsigned BigInt).
+
+| `cause` | The trap |
+|---|---|
+| 2 | an illegal instruction, such as reading a register that a program may not read |
+| 3 | `ebreak` |
+| 8 | a system call (`ecall`) |
+| 12, 13, 15 | a page fault on running, loading or storing: the page table has no fitting entry |
+
+A step of a load or a store at a page that Linux has not given yet has a page fault, after which Linux gives the
+page and the instruction runs again, so the step goes on. An `ecall` has cause 8. A crash gives the cause of the trap
+that ended the program in `crash`.
+
+## Threads
+
+Look for `threads` in `features` first. v0.1.0-rc.5 and earlier do not have it.
+
+The machine has one processor. A program can still have up to 4 threads that take turns on it, in the
+order that the page chooses, one instruction at a time. They share the program's memory, as the
+threads of one Linux process do. Each has its own registers, its own place in the program and its own
+reservation for `lr` and `sc`, as if each thread had a processor of its own. The emulator runs every
+instruction.
+
+`step` takes:
+
+- `threads`, with the first step: a list of 1 to 4 `{entry, regs}`. `entry` is a label among the
+  program's instructions, where the thread starts. Thread 0 starts at the program's first instruction
+  if it has none. `regs` sets registers, such as `{a0: 1}`. Every other register is 0, but `sp`.
+  Thread 0 has the `sp` that Linux gave, and thread n 64 KB below it, so each has a stack of its own.
+  Without `threads` and `stores` a step keeps the set-up of the steps before; `stores` alone keeps the
+  threads, until the next `build`. Another set-up, `restart`, or a step after the program has ended begins
+  the program again.
+- `thread`: which thread runs one instruction, 0 if not given.
+- `stores`: `memory` (as on one processor, and if not given) or `wait`, below.
+- `drain`: in place of an instruction, one of the thread's waiting stores reaches memory, below.
+
+The state is that of the thread that ran, with `thread` its number and `threads` a list, one for each
+thread: `live`, `line` (and `file`), `pc`, `regs`, `end`, `steps`, `reserved` and `waiting`. `end` is
+`{status}` once the thread asked to exit. `reserved` is the address that its last `lr` reserved, or
+`null`. `waiting` is its stores that have not reached memory, `{address, bytes}`, oldest first.
+
+- **A thread's exit.** When a thread asks to `exit` (93) and others still run, only that thread ends,
+  as Linux ends only that thread. The last thread's exit ends the program, and so does `exit_group`
+  (94) from any thread, or a crash. A step of a thread that has ended does nothing: `ran` is 0.
+- **Reservations.** An `lr` reserves its address for that thread. A store, an `sc` that succeeds or an
+  atomic instruction of another thread to the same 8 bytes ends the reservation, and so does the
+  thread's own `sc`. A vector store of another thread ends it wherever it writes. Before the first step
+  Linux gives every page of the program's `.data` and `.bss` parts, as a first store there would, so a
+  first store there does not trap. A trap into Linux ends the reservation of the thread that trapped,
+  on its way back, as on a real processor: a system call, or a first store to a page of its stack.
+- **Not kept for each thread:** `fcsr` and the vector registers, which all threads share, also in
+  `threads` and in a state. A thread's floating point registers are its own. Input is empty: a `read` from input 0 gets the end of the input.
+
+**Stores that wait.** With `stores: 'wait'` each thread's stores wait in a store buffer of its own.
+The thread itself sees them at once, the other threads only once they reach memory. One reaches
+memory when the page sends `drain: index` for that thread (0 is the oldest). Any older store of the
+same thread that shares bytes with it goes first, and so on for those, so the thread's own stores to
+one place always reach memory in their order. All of them reach memory, oldest first, before any
+`fence` (`fence r, r` too), an `lr`, `sc` or other atomic instruction, a vector store, a system call or the thread's exit.
+A plain store (`sb` to `sd`, `fsw`, `fsd` and their short forms) waits; a store to a page that the
+program has not used yet reaches memory at once. So the page can show an order of stores that another
+processor may see, which one processor alone never shows. It is a model of store buffers. `read`, and
+`memory` in a trial, give what is in memory, without the stores that wait.
+
+**In a trial,** `threads` and `stores` are as above, and `order` is a list of turns: a thread's number
+runs one instruction of it, and `{drain: n, index}` lets one store of thread n reach memory (skipped
+when there is none). After the list the threads that are still live take turns, `turn` instructions
+each (1 if not given), from thread 0. A trial with threads cannot have `changes` or `lines`. Its
+result has `threads`, a list of `{end, regs, steps}`: `regs` when the thread asked to exit, or `null`.
+`regs` of the trial are those of the thread whose `exit` or `exit_group` ended the program.
+
+## Page tables
+
+Look for `pages` in `features` first. v0.1.0-rc.5 and earlier do not have it.
+
+Linux gives each program addresses of its own, and the processor turns each one into an address in
+the real memory, with page tables that Linux keeps for the program. This machine's Linux uses Sv39:
+three levels of tables, pages of 4096 bytes, and addresses of 39 bits.
+
+`translate` reads those tables for the paused program, as the processor does. The reply has:
+
+| Field | Meaning |
+|---|---|
+| `satp` | the register that names the first table, as an unsigned BigInt |
+| `mode` | `Sv39` |
+| `root` | the real address of the first table |
+| `walk` | one row for each table that was read: `level` (2, 1, 0), `table` (its real address), `index` (0 to 511, from 9 bits of the address), `entryAddress`, `entry` (its 64 bits, as an unsigned BigInt) and `flags`, the names of its bits that are 1: `V` valid, `R`, `W`, `X` read, write and run, `U` for programs, `G`, `A` used, `D` changed |
+| `physical` | the real address, or `null` when there is none |
+| `pageSize` | 4096, or larger when an entry above level 0 is the last |
+| `fault` | `missing` when an entry is not valid, so a use would trap; `reserved` for an entry that the processor refuses (write without read, or a large page that does not start at a multiple of its size); `address` when the address is outside the 39 bits |
+
+Every BigInt is unsigned. Linux gives a page only at its first use. So an address of the program that
+was not used yet can be `missing`; with `map: true` Linux puts a page of the program's own parts there
+first, as `read` does. Without a paused program every field but `address` is `null`, `walk` too. The program does
+not notice the request.
 
 ## Limits
 
@@ -495,7 +601,9 @@ members of a `VM`. A test checks the list.
 | `input`, `endInput`, `interrupt` | Type into the program, end its input, send it Ctrl+C |
 | `abandon` | End a program that has not ended |
 | `breathe`, `halt`, `hurry` | Let the page's messages in; when `halt` is true, throw `Stopped`; when `hurry` is true, `follow` gives `running` at once |
-| `pc`, `reg`, `regs`, `setReg`, `fregs`, `fflags`, `vectors` | Read and set registers; read the floating point registers and flags, and the vector registers with `vl` and `vtype` (`null` while vectors are off) |
+| `pc`, `reg`, `regs`, `setReg`, `setPc`, `fregs`, `setFregs`, `fflags`, `vectors` | Read and set registers and the place in the program; read and set the floating point registers, read the flags and the vector registers with `vl` and `vtype` (`null` while vectors are off) |
+| `reservation`, `setReservation` | The address that the last `lr` reserved, all ones for none |
+| `satp`, `physical`, `traps` | The page tables' register, real memory, and the traps of the last step |
 | `paused`, `read`, `poke` | Whether the program is at an instruction; its memory. With `map`, `read` lets Linux put the page there first |
 | `live`, `end`, `out`, `text`, `cut` | Whether a program is there, how it ended, what it printed (`out` as bytes) |
 | `restore` | Go back to the saved machine |

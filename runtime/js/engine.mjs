@@ -26,6 +26,8 @@ const FILE_NAME = /^[A-Za-z_][\w-]{0,40}\.(s|ld)$/;
 const MAX_LINE = 1000;              // bytes in one typed line
 const MAX_READ = 4096;              // bytes of memory in one answer
 const MAX_RANGES = 16;              // ranges of memory in one request
+const MAX_ORDER = 100000;           // turns in one trial's order
+const DRAIN_FIRST = ['amo', 'lr', 'sc', 'fence', 'vector', 'call'];   // these send a thread's waiting stores to memory first
 const TURN = 400;                   // how long open, type and more wait before they say "run"
 const now = () => performance.now();
 // A limit in milliseconds. Anything unusable (not a number, endless, negative) counts as not given.
@@ -135,7 +137,7 @@ export class Engine {
     return this.work(() => this.doBuild(input, inspect === true), () => ({ok: false, stage: 'stopped', messages: [], out: ''}), {keep: false});
   }
   async doBuild(input, inspect) {
-    this.built = this.session = this.pending = null;
+    this.built = this.session = this.pending = this.setup = null;
     const {list, single} = input, said = text => messages(text, single);
     if (list.reduce((sum, {text}) => sum + new TextEncoder().encode(text).length, 0) > MAX_SOURCE) return {ok: false, stage: 'size', messages: [], out: ''};
     const begin = now();
@@ -228,7 +230,7 @@ export class Engine {
 
   // Get the program to its first instruction. A program that was still there ends.
   async load({file = 'program', ...place} = {}) {
-    this.session = this.pending = null; this.loaded = false; this.steps = 0;
+    this.session = this.pending = this.team = null; this.loaded = false; this.steps = 0;
     try { await this.vm.abandon(); } catch { await this.recover(); }
     const stop = await this.vm.debug('./' + file);
     if (stop.kind !== 'stop') { await this.restore(); throw Error('The program did not start. It may need more memory than this machine has.'); }
@@ -362,7 +364,7 @@ export class Engine {
       const pc = vm.pc(), regs = vm.regs();
       const state = await this.stepWith(lines, 1000);
       if (state === 'running' || state === 'waiting') break;
-      if (state === 'ended') return {crash: {...this.where(pc), past: !this.code.has(Number(pc)), address: pc}, regs};
+      if (state === 'ended') return {crash: {...this.where(pc), past: !this.code.has(Number(pc)), address: pc, ...cause(vm.traps())}, regs};
     }
     try { await vm.abandon(); } catch { await this.recover(); }
     return {};
@@ -481,14 +483,17 @@ export class Engine {
 
   // Step one instruction. The first call loads the program. When the instruction waits for
   // a line, the state says so (waiting), and type() or end() finishes the step.
-  async step({restart = false} = {}) {
+  async step({restart = false, thread, threads, stores, drain} = {}) {
     this.needsProgram();
+    if (this.isBare() && (thread !== undefined || threads !== undefined || drain !== undefined)) throw Error('A program without Linux has no threads.');
     if (this.isBare()) return this.work(() => this.bareStep(restart), () => this.bareEnded({ran: this.ran ?? 0, exited: false, changed: []}));
-    return this.work(() => this.doStep(restart), () => this.ended({ran: this.ran ?? 0, exited: false, changed: []}));
+    const shared = thread !== undefined || threads !== undefined || drain !== undefined;
+    return this.work(() => shared ? this.threadStep({restart, thread, threads, stores, drain}) : this.doStep(restart),
+      () => this.ended({ran: this.ran ?? 0, exited: false, changed: []}));
   }
   async doStep(restart) {
     if (this.pending && !restart) return this.stepWaits();
-    if (restart || !this.vm.live || this.session) { this.unload(); await this.load(); }
+    if (restart || !this.vm.live || this.session || this.team) { this.unload(); await this.load(); }
     const {vm} = this, pc = vm.pc(), before = vm.regs(), floats = this.floats(), ran = this.ran = this.line(pc), exited = this.atExit();
     this.pending = {pc, before, floats, ran, exited};
     return this.endStep(await vm.step(5000));
@@ -509,9 +514,9 @@ export class Engine {
     this.steps++;
     if (result !== 'stopped') { this.last = before; this.lastFloats = floats; }
     if (result === 'running' || vm.end?.lost && !vm.live) { vm.live = false; const state = this.state({...at, end: {timeout: true}}); await this.finish(); return state; }
-    const after = this.state().regs;
-    return this.state({...at, exited, changed: REG.map((_, i) => i).filter(i => after[i] !== before[i]),
-      ...(vm.live || exited || !vm.end.signal || vm.end.memory || interrupted ? {} : {crash: {...this.where(pc), past: !this.code.has(Number(pc)), address: pc}})});
+    const after = this.state().regs, traps = vm.traps();
+    return this.state({...at, exited, changed: REG.map((_, i) => i).filter(i => after[i] !== before[i]), traps,
+      ...(vm.live || exited || !vm.end.signal || vm.end.memory || interrupted ? {} : {crash: {...this.where(pc), past: !this.code.has(Number(pc)), address: pc, ...cause(traps)}})});
   }
 
   // Run the built program several times under changed conditions. Each trial:
@@ -570,6 +575,14 @@ export class Engine {
         return {index, from: BigInt.asUintN(64, BigInt(from)), to};
       });
       let regs = null, memory = nothing(wanted), changed = (trial.set ?? []).filter(one => this.put(one)).length, steps = 0;
+      if (trial.threads !== undefined) {
+        if (todo.length || trial.lines?.length) throw Error('A trial with threads cannot have changes or lines.');
+        const result = await this.threadTrial(trial, {entry, changed, limit, maxSteps, wanted, begin});
+        results.push(result);
+        if (result.end.steps) { try { await vm.abandon(); } catch { await this.recover(built); } }
+        else if (result.end.timeout) await this.recover(built);
+        continue;
+      }
       while (vm.live && steps < maxSteps) {
         if (this.atExit()) { regs = vm.regs(); if (wanted) memory = {memory: this.kept(wanted)}; await vm.resume(1000); break; }
         const quick = vm.stepNow();
@@ -675,6 +688,180 @@ export class Engine {
     }
     return results;
   }
+
+  // Threads (the end of this file). The set-up: threads, a list of {entry, regs}, and stores, 'memory' or 'wait'.
+  team_(threads, stores = 'memory') {
+    if (stores !== 'memory' && stores !== 'wait') throw Error('stores must be "memory" or "wait".');
+    const list = plan(threads, this.place.labels);
+    // Let Linux give each page that the program may change before the first step, as a first store would.
+    // So no thread's first store there traps into Linux, which would end every reservation.
+    for (const {address, size, fixed} of this.place.parts) if (!fixed) for (let page = address & ~4095; page < address + size; page += 4096) {
+      const at = Math.max(page, address), byte = this.peek(at, 1);
+      if (byte.length) this.vm.poke(at, byte);
+    }
+    return new Threads(this.vm, list, {wait: stores === 'wait', readable: (address, size) => this.peek(Number(address), size)});
+  }
+  // One instruction of one thread, or with drain one of its waiting stores to memory.
+  async threadStep({restart, thread = 0, threads, stores, drain}) {
+    // Without threads (or stores) the set-up of the last steps holds, also to begin again.
+    const setup = {threads: threads ?? this.setup?.threads, stores: stores ?? (threads === undefined ? this.setup?.stores : undefined) ?? 'memory'};
+    if (setup.threads === undefined) throw Error('Give threads, a list of {entry, regs}, with the first step.');
+    plan(setup.threads, this.built.labels);
+    const key = JSON.stringify([setup.threads, setup.stores], (_, value) => typeof value === 'bigint' ? String(value) : value);
+    if (restart || !this.team || !this.vm.live || this.session || this.pending || key !== this.team.key) {
+      this.unload(); await this.load();
+      this.team = this.team_(setup.threads, setup.stores); this.team.key = key; this.setup = setup;
+    }
+    const team = this.team, one = team.list[thread];
+    if (!one) throw Error(`There is no thread ${thread}.`);
+    if (drain !== undefined) {
+      if (!team.wait) throw Error('Stores reach memory at once here. drain needs stores: "wait".');
+      team.drain(thread, drain);
+      return this.teamState(thread, {ran: 0, changed: []});
+    }
+    if (!one.live || !this.vm.live) return this.teamState(thread, {ran: 0, changed: []});
+    const {before, pc, result, exited} = await this.teamStep(thread, 5000);
+    if (result === 'ended-thread') return this.teamState(thread, {...this.where(pc, 'ran'), changed: [], exited: true});
+    const {vm} = this, at = this.where(pc, 'ran');
+    this.steps++;
+    if (result !== 'stopped') { this.last = before; this.lastFloats = this.floatsNow ?? null; }
+    if (result === 'running' || result === 'waiting' || vm.end?.lost && !vm.live) {
+      vm.live = false; const state = this.teamState(thread, {...at, end: {timeout: true}}); await this.finish(); return state;
+    }
+    const after = vm.live ? vm.regs() : this.last, traps = vm.traps();
+    return this.teamState(thread, {...at, exited, changed: REG.map((_, i) => i).filter(i => after[i] !== before[i]), traps,
+      ...(vm.live || exited || !vm.end.signal || vm.end.memory ? {} : {crash: {...this.where(pc), past: !this.code.has(Number(pc)), address: pc, ...cause(traps)}})});
+  }
+  // Thread n runs one instruction. A thread that asks to exit while others go on just ends: Linux ends only
+  // that thread. The last one's exit ends the program. Input is empty: a read gets the end of the input.
+  async teamStep(n, limit) {
+    const {vm, team} = this, one = team.list[n];
+    team.load(n);
+    const pc = vm.pc(), before = vm.regs(), at = this.code.get(Number(pc)), op = at ? decode(at.word, before) : {kind: 'other'};
+    this.floatsNow = this.floats();
+    if (op.kind === 'call' && before[17] === EXIT && team.alive > 1) {
+      if (team.wait) team.drainAll(n);
+      Object.assign(one, {live: false, end: {status: Number(before[10] & 0xffn)}, regs: before, pc, fregs: vm.fregs(), res: NONE});
+      one.steps++;
+      return {before, pc, result: 'ended-thread', exited: true};
+    }
+    if (team.wait && DRAIN_FIRST.includes(op.kind)) team.drainAll(n);
+    const exited = this.atExit();
+    if (exited && team.wait) team.drainAll(n);
+    const buffered = team.wait && op.kind === 'store' ? op : null, held = vm.reservation();
+    const under = team.wait && (one.buffer.length || buffered) ? team.cover(n, buffered) : null;
+    if (exited) {
+      this.exitRegs = one.regs = before; this.exitMemory = this.kept(this.wantedNow);
+      // Linux reports the status of the first thread when the others end the program with exit later.
+      if (before[17] === EXIT) { one.end = {status: Number(before[10] & 0xffn)}; if (n && team.list[0].end) vm.setReg(10, team.list[0].end.status); }
+    }
+    let result = vm.stepNow() ? 'stopped' : await this.feedAll(await vm.follow(limit), [], limit);
+    one.steps++;
+    if (result === 'stopped' && vm.live) {
+      if (buffered) {
+        const bytes = this.peek(Number(buffered.address), buffered.size);
+        if (bytes.length === buffered.size && under?.at(-1)?.bytes?.length === buffered.size) one.buffer.push({address: buffered.address, bytes});
+        else team.wrote(n, buffered.address, buffered.size);
+      }
+      if (under) team.uncover(under);
+      if (!team.wait && op.kind === 'store' || op.kind === 'amo' || op.kind === 'sc' && held === op.address) team.wrote(n, op.address, op.size);
+      // The page does not work out where a vector store writes: it ends the reservation of every other thread.
+      if (op.kind === 'vector') team.wrote(n, 0n, 2n ** 64n);
+    }
+    if (!vm.live) team.list.forEach(other => { other.live = false; });
+    if (!vm.live && one.end === null && vm.end && !vm.end.lost) one.end = vm.end;
+    return {before, pc, result, exited};
+  }
+  // Every thread, as it is now: live, line, pc, regs, end ({status} when it asked to exit), reserved (the
+  // address of its reservation, or null) and waiting (its stores that have not reached memory).
+  teamThreads() {
+    const {team, vm} = this;
+    return team.list.map((one, n) => {
+      const now = team.saved(n), live = one.live && vm.live;
+      return {live, ...this.where(live ? now.pc : null), pc: live ? now.pc : null, regs: now.regs, end: one.end, steps: one.steps,
+        reserved: live && now.res !== NONE ? now.res : null, waiting: one.buffer.map(({address, bytes}) => ({address, bytes: Uint8Array.from(bytes)}))};
+    });
+  }
+  teamState(thread, extra) {
+    const threads = this.teamThreads(), mine = threads[thread], {vm} = this;
+    const state = this.state(extra);
+    if (vm.live) Object.assign(state, {line: mine.line, pc: mine.pc, regs: mine.regs, fregs: this.team.saved(thread).fregs, ...(this.built.files ? {file: mine.file} : {})});
+    return {...state, thread, threads};
+  }
+  // A trial with threads. order: a list, each a thread's number (one instruction of it) or {drain: n, index}
+  // (one of its waiting stores reaches memory). After it the live threads take turns, turn instructions each.
+  async threadTrial(trial, {entry, changed, limit, maxSteps, wanted, begin}) {
+    const {vm} = this, order = trial.order ?? [], turn = trial.turn ?? 1;
+    if (!Array.isArray(order) || order.length > MAX_ORDER) throw Error(`order must be a list of at most ${MAX_ORDER} turns.`);
+    if (!Number.isInteger(turn) || turn < 1) throw Error('turn must be a whole number, 1 or more.');
+    this.team = this.team_(trial.threads, trial.stores);
+    const team = this.team;
+    for (const one of order) if (!(Number.isInteger(one) ? team.list[one] : Number.isInteger(one?.drain) && team.list[one.drain]))
+      throw Error('Each turn in order is the number of a thread, or {drain: n, index}.');
+    this.exitRegs = null; this.exitMemory = null; this.wantedNow = wanted;
+    let steps = 0, k = 0, next = 0, left = 0;
+    while (vm.live && steps < maxSteps) {
+      let n;
+      if (k < order.length) {
+        const one = order[k++];
+        if (!Number.isInteger(one)) { if (team.wait && one.drain !== undefined && team.list[one.drain].buffer.length > (one.index ?? 0)) team.drain(one.drain, one.index ?? 0); continue; }
+        n = one;
+        if (!team.list[n].live) continue;
+      } else {
+        if (!left || !team.list[next].live) {
+          if (left) next = (next + 1) % team.list.length;
+          while (!team.list[next].live) next = (next + 1) % team.list.length;
+          left = turn;
+        }
+        n = next;
+        if (!--left) { left = 0; next = (next + 1) % team.list.length; }
+      }
+      const {result} = await this.teamStep(n, Math.max(1, limit - (now() - begin)));
+      steps++;
+      if (result === 'running' || result === 'waiting') break;
+      if (steps % 256 === 0) { await vm.breathe(); if (now() - begin > limit) break; }
+    }
+    const threads = team.list.map(({end, regs, steps}) => ({end, regs: end?.status !== undefined ? regs : null, steps}));
+    const result = {regs: this.exitRegs, changed, steps, entry, out: vm.text(), threads,
+      end: !vm.live && !vm.end.lost ? vm.end : steps >= maxSteps ? {steps} : {timeout: true}, ...(wanted ? {memory: this.exitMemory ?? nothing(wanted).memory} : {})};
+    this.team = null;
+    return result;
+  }
+
+  // How the processor turns address into a real one, read from the page tables that Linux made for the paused
+  // program. walk: each level's table, index, the entry's real address and the entry. map: let Linux put the
+  // page there first, as it does at a program's first use (only inside the program's parts).
+  translate({address, map = false} = {}) {
+    const va = typeof address === 'bigint' ? BigInt.asUintN(64, address) : Number.isSafeInteger(address) && address >= 0 ? BigInt(address) : null;
+    if (va === null) throw Error('address must be a whole number, 0 or more.');
+    if (this.isBare()) throw Error('A program without Linux has no page tables: its addresses are real.');
+    if (!(this.built && this.vm.paused && !this.session)) return {address, satp: null, mode: null, root: null, walk: null, physical: null, pageSize: null, fault: null};
+    const {vm} = this, at = Number(va);
+    if (map && this.place.parts.some(part => at >= part.address && at < part.address + part.size)) this.peek(at, 1);
+    const satp = vm.satp(), levels = {8n: 3, 9n: 4, 10n: 5}[satp >> 60n];
+    const mode = levels ? 'Sv' + (12 + 9 * levels) : 'bare';
+    if (!levels) return {address, satp, mode, walk: [], physical: va};
+    const bits = BigInt(12 + 9 * levels), top = va >> (bits - 1n);
+    const base = {address, satp, mode, root: (satp & PPN) << 12n};
+    if (top !== 0n && top !== (1n << (65n - bits)) - 1n) return {...base, walk: [], physical: null, fault: 'address'};
+    let table = base.root;
+    const walk = [];
+    for (let level = levels - 1; level >= 0; level--) {
+      const index = va >> BigInt(12 + 9 * level) & 511n, entryAddress = table + index * 8n, bytes = vm.physical(entryAddress, 8);
+      const entry = bytes.length === 8 ? new DataView(bytes.buffer).getBigUint64(0, true) : null;
+      walk.push({level, table, index: Number(index), entryAddress, entry, flags: entry === null ? [] : FLAGS.filter((_, i) => entry >> BigInt(i) & 1n)});
+      if (entry === null || !(entry & 1n)) return {...base, walk, physical: null, fault: 'missing'};
+      const ppn = entry >> 10n & PPN;
+      if (entry & 0xen) {
+        const size = 1n << BigInt(12 + 9 * level);
+        // Write without read is reserved, and a large page must start at a multiple of its size: both trap.
+        if ((entry & 6n) === 4n || ((ppn << 12n) & (size - 1n))) return {...base, walk, physical: null, fault: 'reserved'};
+        return {...base, walk, physical: (ppn << 12n) & ~(size - 1n) | va & (size - 1n), pageSize: Number(size)};
+      }
+      table = ppn << 12n;
+    }
+    return {...base, walk, physical: null, fault: 'missing'};
+  }
 }
 
 // Whether a tool ran out of memory: Linux ended it, or it got none and said so.
@@ -762,6 +949,8 @@ export function layout(text, source) {
   }
   return {labels, parts};
 }
+const PPN = (1n << 44n) - 1n;
+const FLAGS = ['V', 'R', 'W', 'X', 'U', 'G', 'A', 'D'];
 const LINKER = /^(__global_pointer\$|__SDATA_BEGIN__|__BSS_END__|__bss_start|__DATA_BEGIN__|_?_?_?e(data|text|nd))$/;
 // What a page wants to know of the memory at the end. The bytes are null when the program never asked to exit.
 function asked(memory) {
@@ -770,6 +959,9 @@ function asked(memory) {
     throw Error(`memory must be a list of at most ${MAX_RANGES} {label, length}, with a length from 1 to ${MAX_READ}.`);
   return memory;
 }
+// The cause of a crash: the last trap that was not a system call or an interrupt. One before it, such as a
+// page fault at the first instruction, was mended by Linux.
+const cause = traps => { const trap = traps.filter(({cause, interrupt}) => !interrupt && cause !== 8).at(-1); return trap ? {cause: trap.cause, value: trap.value} : {}; };
 const nothing = wanted => wanted && {memory: wanted.map(() => null)};
 
 export function instructions(text, single = true) {
@@ -811,3 +1003,141 @@ export function listing(text) {
   const entry = /^start address 0x([0-9a-f]+)$/m.exec(text);
   return {type: /\bEXEC_P\b/.test(text) ? 'executable' : 'relocatable', entry: entry ? parseInt(entry[1], 16) : 0, parts, names, relocations, segments};
 }
+
+// Threads that take turns on the one processor, in an order that the page chooses. Each
+// thread has its own registers, its own place in the program and its own reservation (lr),
+// and all of them share the program's memory, as threads of one Linux process do. With
+// stores: 'wait' each thread's stores also wait in a store buffer of its own, until the page
+// lets one reach memory, or a fence, an atomic instruction, a system call or the thread's end
+// sends them all. The emulator itself runs every instruction.
+
+const MAX_THREADS = 4;
+export const STACK_GAP = 0x10000n;              // bytes of stack between the threads' first sp
+const NONE = (1n << 64n) - 1n;                  // no reservation: the emulator's own value, -1
+const GRANULE = 8n;                             // bytes that one reservation covers, for the other threads
+const EXIT = 93n;
+const U64 = v => BigInt.asUintN(64, BigInt(v));
+const sext = (v, bits) => (v << (32 - bits)) >> (32 - bits);
+
+// What an instruction does to memory, from its 32 or 16 bits and the registers before it.
+//   kind: store (plain, with address and size), amo, lr, sc, fence, vector (a vector store), call (ecall) or other
+export function decode(word, regs) {
+  const reg = i => regs[i], at = (base, offset) => U64(reg(base) + BigInt(offset));
+  if ((word & 3) !== 3) {                                   // 16 bits
+    const op = word & 3, f3 = word >> 13 & 7;
+    if (op === 0 && f3 >= 5) {                              // c.fsd, c.sw, c.sd
+      const rs1 = (word >> 7 & 7) + 8, size = f3 === 6 ? 4 : 8;
+      const offset = f3 === 6 ? (word >> 10 & 7) << 3 | (word >> 6 & 1) << 2 | (word >> 5 & 1) << 6 : (word >> 10 & 7) << 3 | (word >> 5 & 3) << 6;
+      return {kind: 'store', address: at(rs1, offset), size};
+    }
+    if (op === 2 && f3 >= 5) {                              // c.fsdsp, c.swsp, c.sdsp
+      const size = f3 === 6 ? 4 : 8;
+      const offset = f3 === 6 ? (word >> 9 & 15) << 2 | (word >> 7 & 3) << 6 : (word >> 10 & 7) << 3 | (word >> 7 & 7) << 6;
+      return {kind: 'store', address: at(2, offset), size};
+    }
+    return {kind: 'other'};
+  }
+  const op = word & 0x7f, f3 = word >> 12 & 7, rs1 = word >> 15 & 31;
+  const offset = sext((word >>> 25) << 5 | word >> 7 & 31, 12);
+  if (op === 0x23 && f3 <= 3) return {kind: 'store', address: at(rs1, offset), size: 1 << f3};
+  if (op === 0x27) return f3 >= 1 && f3 <= 4 ? {kind: 'store', address: at(rs1, offset), size: 1 << f3} : {kind: 'vector'};
+  if (op === 0x2f && (f3 === 2 || f3 === 3)) {
+    const f5 = word >>> 27, size = f3 === 2 ? 4 : 8, address = at(rs1, 0);
+    return {kind: f5 === 2 ? 'lr' : f5 === 3 ? 'sc' : 'amo', address, size, rd: word >> 7 & 31};
+  }
+  if (op === 0x0f && f3 === 0) return {kind: 'fence'};
+  if (word === 0x73) return {kind: 'call'};
+  return {kind: 'other'};
+}
+
+// The request's threads, checked. Each is {entry, regs}: a label to start at (thread 0 starts
+// at the program's first instruction if none is given), and numbers for some registers.
+export function plan(threads, labels) {
+  if (!Array.isArray(threads) || threads.length < 1 || threads.length > MAX_THREADS)
+    throw Error(`threads must be a list of 1 to ${MAX_THREADS} {entry, regs}.`);
+  return threads.map(({entry, regs = {}} = {}, n) => {
+    let address = null;
+    if (entry !== undefined) {
+      address = labels.find(({name, section}) => name === entry && section === '.text')?.address;
+      if (address === undefined) throw Error(`Thread ${n} starts at "${entry}", but the program has no such label among its instructions.`);
+    } else if (n) throw Error(`Thread ${n} needs an entry: the label where it starts.`);
+    if (typeof regs !== 'object' || regs === null) throw Error('regs must be an object, such as {a0: 1}.');
+    const set = Object.entries(regs).map(([name, value]) => {
+      const index = REG.indexOf(name);
+      if (index < 1 || index === 2) throw Error(`A thread cannot start with "${name}" set: name a register other than zero and sp.`);
+      return [index, U64(value)];
+    });
+    return {entry: entry ?? null, address, set};
+  });
+}
+
+export class Threads {
+  // vm: the machine, at the first instruction of a program that was just loaded. place: its labels and parts.
+  // wait: whether stores wait in a store buffer.
+  constructor(vm, list, {wait = false, readable}) {
+    this.vm = vm; this.wait = wait; this.readable = readable;
+    const regs = vm.regs(), sp = regs[2], entry = vm.pc(), fregs = vm.fregs();
+    this.list = list.map(({address, set}, n) => {
+      const own = n ? regs.map((value, i) => i === 2 ? (sp - STACK_GAP * BigInt(n)) & ~15n : 0n) : [...regs];
+      for (const [index, value] of set) own[index] = value;
+      return {pc: n ? U64(address) : address === null ? entry : U64(address), regs: own, fregs: n ? fregs.map(() => 0n) : [...fregs],
+        res: NONE, live: true, end: null, buffer: [], steps: 0};
+    });
+    this.current = 0;
+    this.load(0, true);
+  }
+  get alive() { return this.list.filter(one => one.live).length; }
+
+  // Put a thread's registers in the processor.
+  load(n, first = false) {
+    if (n === this.current && !first) return;
+    const {vm} = this;
+    if (!first) { const old = this.list[this.current]; old.regs = vm.regs(); old.pc = vm.pc(); old.fregs = vm.fregs(); old.res = vm.reservation(); }
+    const next = this.list[n];
+    for (let i = 1; i < 32; i++) vm.setReg(i, next.regs[i]);
+    vm.setPc(next.pc); vm.setFregs(next.fregs); vm.setReservation(next.res);
+    this.current = n;
+  }
+  // The registers and place of each thread, as they are now.
+  saved(n) {
+    const one = this.list[n], here = n === this.current && one.live && this.vm.live;
+    return {regs: here ? this.vm.regs() : one.regs, pc: here ? this.vm.pc() : one.pc, fregs: here ? this.vm.fregs() : one.fregs, res: here ? this.vm.reservation() : one.res};
+  }
+
+  // Bytes that reach memory: the other threads lose a reservation there.
+  wrote(owner, address, size) {
+    const end = address + BigInt(size);
+    this.list.forEach((one, n) => {
+      if (n === owner) return;
+      const res = n === this.current ? this.vm.reservation() : one.res;
+      if (res === NONE) return;
+      const start = res & ~(GRANULE - 1n);
+      if (address < start + GRANULE && end > start) { if (n === this.current) this.vm.setReservation(NONE); else one.res = NONE; }
+    });
+  }
+  // One store from a thread's buffer reaches memory: the one at index, after any older one to the same bytes.
+  drain(n, index = 0) {
+    const {buffer} = this.list[n];
+    if (!Number.isInteger(index) || index < 0 || index >= buffer.length) throw Error(`Thread ${n} has no waiting store ${index}.`);
+    // The chosen store, and every older one that shares bytes with a store that goes: they go first, in order.
+    const going = new Set([buffer[index]]);
+    for (let i = index - 1; i >= 0; i--) if ([...going].some(one => overlap(one, buffer[i]))) going.add(buffer[i]);
+    for (const one of buffer.filter(one => going.has(one))) {
+      this.vm.poke(one.address, one.bytes);
+      this.wrote(n, one.address, one.bytes.length);
+      buffer.splice(buffer.indexOf(one), 1);
+    }
+  }
+  drainAll(n) { while (this.list[n].buffer.length) this.drain(n, 0); }
+
+  // The thread's own view of memory: its waiting stores over the memory that all share. Gives what to put back.
+  cover(n, extra) {
+    const {buffer} = this.list[n], ranges = [...buffer, ...extra ? [{address: extra.address, bytes: {length: extra.size}}] : []];
+    const under = ranges.map(({address, bytes}) => ({address, bytes: this.readable(address, bytes.length)}));
+    for (const {address, bytes} of buffer) this.vm.poke(address, bytes);
+    return under;
+  }
+  uncover(under) { for (const {address, bytes} of under) if (bytes) this.vm.poke(address, bytes); }
+
+}
+const overlap = (a, b) => a.address < b.address + BigInt(b.bytes.length) && b.address < a.address + BigInt(a.bytes.length);

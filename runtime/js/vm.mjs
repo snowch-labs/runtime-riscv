@@ -253,6 +253,28 @@ export class VM extends Core {
     if (this.end.lost) throw Error('The program did not stop.');
   }
 
+  setPc(value) { this.M.HEAPU64[this.M._rv_pc() >> 3] = BigInt.asUintN(64, BigInt(value)); }
+  setFregs(list) { this.M.HEAPU64.set(list.map(value => BigInt.asUintN(64, BigInt(value))), this.M._rv_fregs() >> 3); }
+  // The address that the last lr reserved, or all ones when nothing is reserved.
+  reservation() { return this.M.HEAPU64[this.M._rv_res() >> 3]; }
+  setReservation(value) { this.M.HEAPU64[this.M._rv_res() >> 3] = BigInt.asUintN(64, BigInt(value)); }
+  // The traps of the last step: {cause, interrupt, value}, as the processor gave them to Linux.
+  traps() {
+    const at = this.M._rv_step_traps() >> 3, n = Number(this.M.HEAPU64[at]);
+    return Array.from({length: n}, (_, i) => {
+      const cause = this.M.HEAPU64[at + 1 + 2 * i];
+      return {cause: Number(cause & 0xffffn), interrupt: cause >> 63n === 1n, value: this.M.HEAPU64[at + 2 + 2 * i]};
+    });
+  }
+  // satp: how the processor turns the program's addresses into real ones.
+  satp() { return this.M.HEAPU64[(this.M._rv_csrs() >> 3) + 9]; }
+  // Real (physical) memory: fewer bytes where there is no memory.
+  physical(address, size) {
+    const at = this.M._malloc(size), n = this.M._rv_phys(Number(address), at, size);
+    const bytes = this.M.HEAPU8.slice(at, at + Math.max(n, 0));
+    this.M._free(at);
+    return bytes;
+  }
   // The program's memory, while it is paused at an instruction. map: Linux may still have to
   // put a page there, as it does at a program's first use. Only for an address that is known
   // to be the program's: at any other one Linux would end the program.

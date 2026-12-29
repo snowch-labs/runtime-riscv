@@ -118,7 +118,7 @@ const steps = {
   async 'a first visit builds first, then keeps the notices, then the files'() {
     await fresh(); await visit();
     const hello = await ask('hello');
-    assert.deepEqual([hello.runtime, hello.version, hello.saved, hello.features], [site.runtime, site.version, 'none', ['assembly', 'console', 'interrupt', 'network', 'memory', 'files', 'floats', 'vectors', 'bare']]);
+    assert.deepEqual([hello.runtime, hello.version, hello.saved, hello.features], [site.runtime, site.version, 'none', ['assembly', 'console', 'interrupt', 'network', 'memory', 'files', 'floats', 'vectors', 'bare', 'threads', 'pages', 'traps']]);
     assert.equal((await raw('run')).code, 'not-started');
     const began = Date.now();
     const start = await ask('start');
