@@ -445,6 +445,8 @@ runs on `qemu-system-riscv64 -M virt -bios none -kernel program`:
   machine off, or `null`. `address` and `lines` are errors: such a program cannot be moved, and takes no input.
   `open`, `check`, `type` and the others for typed input are errors too.
 - `read` works while a program is paused, and only in the memory at 0x80000000.
+- Threads, `stores`, `drain`, a trial's `threads`, `translate` and `traps` need Linux: for such a program they
+  are errors, or not there.
 
 **`machine: 'pico2'`** builds a program for the RISC-V cores of a Raspberry Pi Pico 2 (RP2350, Hazard3):
 RV32IMAC with Zicsr, Zifencei, Zba, Zbb, Zbs, Zbkb and Zcb. The cores also have Zcmp, which this assembler

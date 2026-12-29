@@ -1175,3 +1175,9 @@ test('after review: BigInt registers, a set-up kept from step to step, a moved t
   assert.equal(word(trial.memory[0].bytes), 8n, 'the sc failed after the vector store, and the retry added to 7');
   assert.deepEqual(Object.values(machine.translate({address: 4096})).slice(1).every(value => value === null), true);
 });
+test('after review: a program without Linux refuses threads, in a step and in a trial, and has no page tables', async () => {
+  await bare(['j .', 'two:', 'j .']);
+  for (const trial of [{threads: [{}]}, {order: [0]}, {stores: 'wait'}, {turn: 2}]) await assert.rejects(machine.trials({trials: [trial]}), /no threads/);
+  for (const data of [{thread: 0}, {stores: 'wait'}, {threads: [{}]}, {drain: 0}]) await assert.rejects(machine.step(data), /no threads/);
+  await assert.rejects(async () => machine.translate({address: 0x80000000}), /no page tables/);
+});

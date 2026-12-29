@@ -485,7 +485,7 @@ export class Engine {
   // a line, the state says so (waiting), and type() or end() finishes the step.
   async step({restart = false, thread, threads, stores, drain} = {}) {
     this.needsProgram();
-    if (this.isBare() && (thread !== undefined || threads !== undefined || drain !== undefined)) throw Error('A program without Linux has no threads.');
+    if (this.isBare() && (thread !== undefined || threads !== undefined || stores !== undefined || drain !== undefined)) throw Error('A program without Linux has no threads.');
     if (this.isBare()) return this.work(() => this.bareStep(restart), () => this.bareEnded({ran: this.ran ?? 0, exited: false, changed: []}));
     const shared = thread !== undefined || threads !== undefined || drain !== undefined;
     return this.work(() => shared ? this.threadStep({restart, thread, threads, stores, drain}) : this.doStep(restart),
@@ -658,6 +658,7 @@ export class Engine {
     for (const trial of trials) {
       if (trial.address !== undefined) throw Error('A program without Linux cannot be moved: its linker script places it.');
       if (trial.lines?.length) throw Error('A program without Linux takes no typed lines.');
+      if (['threads', 'order', 'turn', 'stores'].some(name => trial[name] !== undefined)) throw Error('A program without Linux has no threads.');
       await this.bareLoad(trial.start ?? 1);
       const {bare} = this, begin = now(), entry = bare.pc();
       // Every register, sp too: such a program sets its own.
