@@ -207,8 +207,8 @@ export class Engine {
 
   // The bytes that a bare program's file puts in memory, and its first instruction.
   async image(parts) {
-    // 512 KB of bytes are about 2.3 MB of objdump's text. A larger part fails at size after this.
-    if (parts.reduce((sum, part) => sum + part.size, 0) > 4 * MAX_IMAGE) return {entry: 0, segments: [{name: '', address: 0, load: 0, bytes: new Uint8Array(MAX_IMAGE + 1)}]};
+    // The parts that the file fills must be small, or objdump's list of them takes long. A larger program fails at size after this.
+    if (parts.filter(({filled}) => filled).reduce((sum, part) => sum + part.size, 0) > MAX_IMAGE) return {entry: 0, segments: [{name: '', address: 0, load: 0, bytes: new Uint8Array(MAX_IMAGE + 1)}]};
     const dump = await this.vm.run('objdump -f -h -s program', {room: 1 << 23});
     if (dump.status || this.vm.cut) throw Error(`objdump could not read the program: ${dump.out.slice(0, 200)}`);
     return image(dump.out, parts);
@@ -744,7 +744,7 @@ export function messages(text, single = true) {
 // section: d for the section itself and f for the file.
 export function layout(text, source) {
   const parts = [...text.matchAll(/^ *\d+ (\S+) +([0-9a-f]+) +([0-9a-f]+) .*\n +(.*\bALLOC\b.*)$/gm)].filter(([, , , , kind]) => !kind.includes('THREAD_LOCAL'))      // that is only a pattern, and has no address
-    .map(([, name, size, address, kind]) => ({name, address: parseInt(address, 16), size: parseInt(size, 16), fixed: kind.includes('READONLY')}));
+    .map(([, name, size, address, kind]) => ({name, address: parseInt(address, 16), size: parseInt(size, 16), fixed: kind.includes('READONLY'), filled: kind.includes('CONTENTS')}));
   const labels = [], own = new Set([...source.matchAll(/([\w.$]+)\s*(:?)/g)].filter(found => found[2]).map(found => found[1]));
   for (const [, address, kind, section, name] of text.matchAll(/^([0-9a-f]{8}|[0-9a-f]{16}) (.{7}) (\S+)\t[0-9a-f]+ (?:\.\w+ )?(\S+)$/gm)) {
     const part = parts.find(part => part.name === section);

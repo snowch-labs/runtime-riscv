@@ -1005,8 +1005,13 @@ test('pico2: builds for 32 bits, gives the image, and does not run here', async 
   assert.deepEqual([plain.ok, plain.image.entry, plain.code[0].address], [true, 0x10000000, 0x10000000]);
   const outside = await machine.build({files: [{name: 'blink.s', text}, {name: 'x.ld', text: 'SECTIONS { . = 0x80000000; .text : { *(.text) } }\n'}], machine: 'pico2'});
   assert.match(outside.messages[0].text, /for the Pico 2 must lie from 0x10000000 up to 0x10400000 or from 0x20000000 up to 0x20082000/);
-  const large = await machine.build({source: '.globl _start\n_start:\n nop\n.section .rodata\n.zero 1500000\n', machine: 'pico2'});
-  assert.deepEqual([large.ok, large.stage], [false, 'size']);
+  // Just over 512 KB fails at size at once, without a long list from objdump. A large .bss is no image, and builds.
+  for (const bytes of [600000, 1500000]) {
+    const begin = performance.now(), large = await machine.build({source: `.globl _start\n_start:\n nop\n.section .rodata\n.zero ${bytes}\n`, machine: 'pico2'});
+    assert.deepEqual([large.ok, large.stage], [false, 'size']);
+    assert.ok(performance.now() - begin < 8000, String(performance.now() - begin));
+  }
+  assert.ok((await machine.build({source: '.globl _start\n_start:\n nop\n.bss\n.zero 300000\n', machine: 'pico2', files: undefined})).ok);
   const huge = await machine.build({source: '.globl _start\n_start:\n nop\n.section .rodata\n.zero 3000000\n', machine: 'pico2'});
   assert.deepEqual([huge.ok, huge.stage], [false, 'size']);
   const wide = await machine.build({source: '.globl _start\n_start:\n ld t0, 0(t1)\n', machine: 'pico2'});
