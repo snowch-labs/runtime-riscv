@@ -20,7 +20,32 @@ const pause = () => new Promise(done => {
 export class Stopped extends Error { constructor() { super('Stopped.'); } }
 const token = () => Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16).padStart(8, '0')).join('');
 
-export class VM {
+// What both machines can say about their one processor.
+class Core {
+  pc() { return this.M.HEAPU64[this.M._rv_pc() >> 3]; }
+  regs() { const at = this.M._rv_regs() >> 3; return Array.from(this.M.HEAPU64.subarray(at, at + 32)); }
+  reg(i) { return this.M.HEAPU64[(this.M._rv_regs() >> 3) + i]; }
+  fregs() { const at = this.M._rv_fregs() >> 3; return Array.from(this.M.HEAPU64.subarray(at, at + 32)); }
+  fflags() { return this.M._rv_fflags(); }
+  // The vector registers v0 to v31, each as its bytes, with vl and vtype. Null while vectors are
+  // off (mstatus.VS is 0): the program has not used a vector instruction yet, and what the
+  // registers hold is not its own.
+  vectors() {
+    const csr = this.M._rv_vcsrs() >> 3, [vl, vtype, , vlenb, , vs] = this.M.HEAPU64.subarray(csr, csr + 6);
+    if (!vs) return {vregs: null, vl: null, vtype: null};
+    const at = this.M._rv_vregs(), size = Number(vlenb);
+    return {vregs: Array.from({length: 32}, (_, i) => this.M.HEAPU8.slice(at + i * size, at + (i + 1) * size)), vl: Number(vl), vtype};
+  }
+  setReg(i, value) { if (i) this.M.HEAPU64[(this.M._rv_regs() >> 3) + i] = BigInt.asUintN(64, BigInt(value)); }
+  put(bytes) {
+    const at = this.M._malloc(bytes.length || 1);
+    if (!at) throw Error('Out of memory in the emulator.');
+    this.M.HEAPU8.set(bytes, at);
+    return at;
+  }
+}
+
+export class VM extends Core {
   static async create(factory, options = {}) {
     const vm = new VM();
     vm.fresh();
@@ -30,13 +55,6 @@ export class VM {
   }
 
   fresh() { this.buffer = ''; this.frames = []; this.inRun = false; this.live = this.away = this.reading = false; this.out = ''; this.cut = false; this.room = OUTPUT_LIMIT; this.mark = '\x01E'; }
-
-  put(bytes) {
-    const at = this.M._malloc(bytes.length || 1);
-    if (!at) throw Error('Out of memory in the emulator.');
-    this.M.HEAPU8.set(bytes, at);
-    return at;
-  }
 
   // Start Linux from the boot loader. Only the build does this; the page restores.
   boot({firmware, kernel, initrd, cmdline, ram}) {
@@ -235,21 +253,6 @@ export class VM {
     if (this.end.lost) throw Error('The program did not stop.');
   }
 
-  pc() { return this.M.HEAPU64[this.M._rv_pc() >> 3]; }
-  regs() { const at = this.M._rv_regs() >> 3; return Array.from(this.M.HEAPU64.subarray(at, at + 32)); }
-  reg(i) { return this.M.HEAPU64[(this.M._rv_regs() >> 3) + i]; }
-  fregs() { const at = this.M._rv_fregs() >> 3; return Array.from(this.M.HEAPU64.subarray(at, at + 32)); }
-  fflags() { return this.M._rv_fflags(); }
-  // The vector registers v0 to v31, each as its bytes, with vl and vtype. Null while vectors are
-  // off (mstatus.VS is 0): the program has not used a vector instruction yet, and what the
-  // registers hold is not its own.
-  vectors() {
-    const csr = this.M._rv_vcsrs() >> 3, [vl, vtype, , vlenb, , vs] = this.M.HEAPU64.subarray(csr, csr + 6);
-    if (!vs) return {vregs: null, vl: null, vtype: null};
-    const at = this.M._rv_vregs(), size = Number(vlenb);
-    return {vregs: Array.from({length: 32}, (_, i) => this.M.HEAPU8.slice(at + i * size, at + (i + 1) * size)), vl: Number(vl), vtype};
-  }
-  setReg(i, value) { if (i) this.M.HEAPU64[(this.M._rv_regs() >> 3) + i] = BigInt.asUintN(64, BigInt(value)); }
   // The program's memory, while it is paused at an instruction. map: Linux may still have to
   // put a page there, as it does at a program's first use. Only for an address that is known
   // to be the program's: at any other one Linux would end the program.
@@ -282,5 +285,68 @@ export class VM {
     if (at !== size) throw Error('The saved machine has the wrong size.');
     this.M.HEAPU8.fill(0, at);
     this.fresh();
+  }
+}
+
+// A machine without firmware or Linux, in a second copy of the emulator. It has memory at
+// 0x80000000, the CLINT, a 16550 serial port at 0x10000000 and the test device at 0x100000,
+// as QEMU's virt machine has. A program starts at its entry, in machine mode, with every
+// register 0. The memory that its file does not fill holds left-over bytes, as on a board that
+// was just switched on: the seed chooses them, so a run can be done again.
+export const BARE_RAM = 0x80000000, BARE_SIZE = 1 << 20;
+const BARE_CSRS = ['mstatus', 'mie', 'mip', 'mtvec', 'mepc', 'mcause', 'mtval', 'mscratch', 'mtime', 'mtimecmp', 'instructions', 'code'];
+export class Bare extends Core {
+  static async create(factory, options = {}) {
+    const bare = new Bare();
+    bare.out = ''; bare.cut = false; bare.live = false; bare.end = null;
+    bare.M = await factory({onconsole: bytes => bare.console(bytes), print: () => {}, printErr: () => {}, ...options});
+    bare.M._rv_bare_init(BARE_SIZE >> 10);
+    return bare;
+  }
+  // What the serial port sent.
+  console(bytes) {
+    for (const byte of bytes) { if (this.out.length < OUTPUT_LIMIT) this.out += String.fromCharCode(byte); else this.cut = true; }
+  }
+  text() { return new TextDecoder().decode(Uint8Array.from(this.out, c => c.charCodeAt(0))); }
+  // image: {entry, segments: [{load, bytes}]}. Each part goes where the file says it is loaded, as QEMU's
+  // loader puts it: for a part with AT in the script, that is not where the program uses it.
+  load({entry, segments}, seed = 0) {
+    const ram = this.M._rv_bare_ram(), words = new Uint32Array(this.M.HEAPU8.buffer, ram, BARE_SIZE / 4);
+    let x = (seed ^ 0x9e3779b9) >>> 0 || 1;
+    for (let i = 0; i < words.length; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; words[i] = x >>> 0; }
+    for (const {load, bytes} of segments) this.M.HEAPU8.set(bytes, ram + load - BARE_RAM);
+    this.M._rv_bare_reset(entry);
+    this.out = ''; this.cut = false; this.live = true; this.end = null;
+  }
+  // Up to n instructions. Then live is false when the program is over, and end says how.
+  run(n) {
+    const code = this.M._rv_bare_run(n);
+    if (!code) return;
+    this.live = false;
+    if (code === 1) { const how = this.M._rv_bare_ended(); this.end = how === 3 ? {reset: true} : {status: how === 2 ? Number(this.csrs().code) : 0}; }
+    else {
+      const {mcause} = this.csrs();
+      this.end = code === 2 ? {halted: true} : {fault: Number(mcause & 0xffn), ...(mcause >> 63n && {interrupt: true})};
+    }
+  }
+  // The run ends without the test device: what the serial port still holds goes out, as it would.
+  done() { this.M._rv_bare_done(); this.live = false; }
+  // How many traps were taken since the machine was made.
+  traps() { return this.M._rv_bare_traps(); }
+  csrs() {
+    const at = this.M._rv_bare_csrs() >> 3, values = this.M.HEAPU64.subarray(at, at + BARE_CSRS.length);
+    return Object.fromEntries(BARE_CSRS.map((name, i) => [name, values[i]]));
+  }
+  // Only the memory at 0x80000000 can be read or written: never a device.
+  read(address, size) {
+    const at = this.M._malloc(size), n = this.M._rv_bare_mem(Number(address), at, size, 0);
+    const bytes = this.M.HEAPU8.slice(at, at + Math.max(n, 0));
+    this.M._free(at);
+    return bytes;
+  }
+  poke(address, bytes) {
+    const at = this.put(bytes), n = this.M._rv_bare_mem(Number(address), at, bytes.length, 1);
+    this.M._free(at);
+    return Math.max(n, 0);
   }
 }

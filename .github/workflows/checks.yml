@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            emscripten gcc-riscv64-linux-gnu qemu-user fakeroot cpio bc bison flex
+            emscripten gcc-riscv64-linux-gnu qemu-user qemu-system-misc fakeroot cpio bc bison flex
       # The publishers' servers are sometimes down. Whatever comes out of this cache, the
       # build checks each file against its SHA-256 in sources.json and fetches a wrong one again.
       - name: Keep the source archives between runs
@@ -85,6 +85,8 @@ jobs:
           CHROMIUM="$(command -v google-chrome)" node tests/browser/check.mjs "$RUNNER_TEMP/made/site"
       - name: Compare every register with QEMU
         run: node tests/qemu/compare.mjs
+      - name: Compare programs without Linux with QEMU's virt machine
+        run: node tests/qemu/bare.mjs
       - name: Say whether the files are the ones listed in release/assets.json
         # A newer Ubuntu compiler gives other bytes. That is not a fault, so this step only tells.
         # When release/manifest.json names a release, it fails: the bytes tested above must be the released ones.

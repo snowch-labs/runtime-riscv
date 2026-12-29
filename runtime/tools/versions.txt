@@ -20,3 +20,4 @@ flex 2.6.4-8.2build1
 node v22.23.5
 nodejs 18.19.1+dfsg-6ubuntu5
 qemu-user 1:8.2.2+ds-0ubuntu1.20
+qemu-system-misc 1:8.2.2+ds-0ubuntu1.20
