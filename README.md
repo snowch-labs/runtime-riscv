@@ -77,7 +77,7 @@ node tests/qemu/compare.mjs
 node tests/qemu/bare.mjs                                       # needs qemu-system-riscv64
 npm ci --prefix tests/browser                                  # once
 runtime/tools/collect-source.sh own                            # needs a clean commit
-python3 -B tools/release/make.py folder out/runtime out/source v0.1.0-rc.5 "$(git rev-parse HEAD)" made
+python3 -B tools/release/make.py folder out/runtime out/source v0.1.0-rc.6 "$(git rev-parse HEAD)" made
 CHROMIUM=/usr/bin/google-chrome node tests/browser/check.mjs made/site
 ```
 

@@ -1,6 +1,6 @@
 {
   "runtime": "runtime-riscv",
-  "version": "v0.1.0-rc.5",
+  "version": "v0.1.0-rc.6",
   "repository": "snowch-labs/runtime-riscv",
   "origin": "https://snowch-labs.github.io/",
   "folder": "runtime-riscv/",
