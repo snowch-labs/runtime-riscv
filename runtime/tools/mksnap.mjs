@@ -18,7 +18,7 @@ const capture = async () => {
   const vm = await VM.create(factory, {wasmBinary: wasm});
   const start = performance.now();
   vm.boot({firmware: fs.readFileSync(firmware), kernel: fs.readFileSync(kernel), initrd: fs.readFileSync(initramfs),
-    cmdline: (process.env.VERBOSE ? 'earlycon=sbi' : 'quiet') + ' console=hvc0 rdinit=/init init_on_free=1', ram: Number(ram)});
+    cmdline: (process.env.VERBOSE ? 'earlycon=sbi' : 'quiet') + ' console=hvc0 rdinit=/init init_on_free=1 no4lvl', ram: Number(ram)});
   const reply = await vm.until('R', 60000);
   if (reply.kind !== 'R') { console.error(vm.log, reply, vm.pc().toString(16), vm.M._rv_priv()); process.exit(1); }
   while (vm.M._rv_tick(100000, 0) !== 1);

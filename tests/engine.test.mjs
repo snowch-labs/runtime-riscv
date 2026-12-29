@@ -593,7 +593,7 @@ test('a program does not notice a read, wherever it is', async () => {
   assert.deepEqual(await walk(({regs}) => {
     for (const address of [0, 8, 0x10000000, 2 ** 40, 2 ** 47, 2n ** 63n, 2n ** 64n - 1n, 0xffffffff80000000n]) assert.equal(memory(address, 4096).length, 0, String(address));
     memory(regs[2] - 4096n, 4096); memory(regs[2], 4096);
-    assert.equal(memory(2 ** 47 - 1, 4096).length, 1, 'the last byte of the stack');
+    assert.equal(memory(2 ** 38 - 1, 4096).length, 1, 'the last byte of the stack');
     for (const {address} of built.labels) assert.equal(memory(address, 8).length, 8);
     // Up to the end of what is there, and no further.
     const rest = memory(at(built, 'room') + 8999, 4096).length;
@@ -736,7 +736,7 @@ test('after review: a refused list, a crash, a script that Linux cannot load, a 
   await assert.rejects(machine.run(), /Build a program first/, 'a refused list clears the program');
   const crash = await machine.build({files: files(['main.s', MAIN], ['twice.s', TWICE.replace('add a0, a0, a0', 'ld a0, 0(zero)')])});
   assert.ok(crash.ok, crash.out);
-  assert.deepEqual((await machine.run()).crash, {line: 3, file: 'twice.s', past: false, address: BigInt(crash.code.find(({file}) => file === 'twice.s').address)});
+  assert.deepEqual((await machine.run()).crash, {line: 3, file: 'twice.s', past: false, address: BigInt(crash.code.find(({file}) => file === 'twice.s').address), cause: 13, value: 0n}, 'a load page fault at address 0');
   const low = await machine.build({files: [...two, {name: 'place.ld', text: 'SECTIONS {\n  . = 0;\n  .text : { *(.text) }\n}\n'}]});
   assert.deepEqual([low.ok, low.stage, low.messages.map(({file, line}) => [file, line])], [false, 'link', [['place.ld', 0]]]);
   assert.match(low.messages[0].text, /^section \.text is at 0x0: a program must lie from 0x10000/);
@@ -1016,4 +1016,168 @@ test('pico2: builds for 32 bits, gives the image, and does not run here', async 
   assert.deepEqual([huge.ok, huge.stage], [false, 'size']);
   const wide = await machine.build({source: '.globl _start\n_start:\n ld t0, 0(t1)\n', machine: 'pico2'});
   assert.deepEqual([wide.ok, wide.stage], [false, 'assemble']);
+});
+
+// Threads: two threads that take turns, in an order that the page chooses.
+const COUNTER = (body) => `.data\ncount: .dword 0\n.text\n.globl _start\n_start:\n la t0, count\n${body}\n li a0, 0\n li a7, 93\n ecall\n`;
+const PLAIN = COUNTER(' ld t1, 0(t0)\n addi t1, t1, 1\n sd t1, 0(t0)');
+const RETRY = COUNTER('again:\n lr.d t1, (t0)\n addi t1, t1, 1\n sc.d t2, t1, (t0)\n bnez t2, again');
+const AMO = COUNTER(' li t1, 1\n amoadd.d t2, t1, (t0)');
+const word = bytes => new DataView(bytes.buffer, bytes.byteOffset).getBigUint64(0, true);
+const TWO = [{}, {entry: '_start'}];
+const counts = async (trials) => (await machine.trials({trials, memory: [{label: 'count', length: 8}]})).map(({end, memory}) => [end, word(memory[0].bytes)]);
+test('two threads share memory: in turns of one instruction one update is lost, one after the other none is', async () => {
+  await build(PLAIN);
+  assert.deepEqual(await counts([{threads: TWO}, {threads: TWO, turn: 20}, {threads: TWO, order: [0, 0, 1, 1, 1, 1, 0, 0]}]),
+    [[{status: 0}, 1n], [{status: 0}, 2n], [{status: 0}, 1n]]);
+  let state = await machine.step({thread: 1, threads: TWO, restart: true});
+  assert.deepEqual([state.thread, state.ran, state.threads.map(one => one.line), state.threads[0].regs[2] - state.threads[1].regs[2]], [1, 6, [6, 6], 0x10000n]);
+  for (const n of [0, 0, 0, 1, 1]) state = await machine.step({thread: n});
+  assert.deepEqual([state.ran, state.line, state.threads.map(one => [one.line, one.regs[6]])], [7, 8, [[8, 0n], [8, 0n]]], 'both loaded 0');
+  assert.equal(word(memory(at(machine.built, 'count'), 8)), 0n, 'nothing stored yet');
+});
+test('an sc fails after another thread wrote there, so a retry loop and an amoadd lose nothing in any order', async () => {
+  await build(RETRY);
+  const orders = [{threads: TWO}, {threads: TWO, turn: 2}, {threads: TWO, turn: 3}, {threads: TWO, order: [0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1]}];
+  assert.deepEqual(await counts(orders), orders.map(() => [{status: 0}, 2n]));
+  let state = await machine.step({thread: 0, threads: TWO, restart: true});
+  for (const n of [0, 0, 1, 1, 1]) state = await machine.step({thread: n});
+  const count = BigInt(at(machine.built, 'count'));
+  assert.deepEqual(state.threads.map(one => one.reserved), [count, count]);
+  for (const n of [0, 0]) state = await machine.step({thread: n});
+  assert.deepEqual([state.threads[0].regs[7], state.threads.map(one => one.reserved)], [0n, [null, null]], 'thread 0 stored, and thread 1 lost its reservation');
+  for (const n of [1, 1]) state = await machine.step({thread: n});
+  assert.equal(state.threads[1].regs[7], 1n, 'so the sc of thread 1 failed');
+  await build(AMO);
+  assert.deepEqual(await counts(orders), orders.map(() => [{status: 0}, 2n]));
+});
+test('a thread that asks to exit ends alone, the last one ends the program, and exit_group ends all', async () => {
+  await build(PLAIN);
+  let state = await machine.step({thread: 0, threads: TWO, restart: true});
+  for (let n = 0; n < 7; n++) state = await machine.step({thread: 0});
+  assert.deepEqual([state.exited, state.live, state.threads.map(one => [one.live, one.end])], [true, true, [[false, {status: 0}], [true, null]]]);
+  state = await machine.step({thread: 0});
+  assert.deepEqual([state.ran, state.changed], [0, []]);
+  for (let n = 0; n < 8; n++) state = await machine.step({thread: 1});
+  assert.deepEqual([state.live, state.end, state.exited, state.threads[1].end], [false, {status: 0}, true, {status: 0}]);
+  await build('.globl _start\n_start:\n li a0, 3\n li a7, 94\n ecall\n.globl other\nother:\n j other\n');
+  const [trial] = await machine.trials({trials: [{threads: [{}, {entry: 'other'}]}]});
+  assert.deepEqual([trial.end, trial.threads.map(one => one.end)], [{status: 3}, [{status: 3}, null]]);
+});
+test('a thread starts at its label with its own registers, and wrong threads are refused', async () => {
+  await build('.globl _start\n_start:\n addi a1, a0, 10\n li a7, 93\n ecall\n.globl two\ntwo:\n addi a1, a0, 20\n addi sp, sp, -16\n sd a1, 8(sp)\n ld a2, 8(sp)\n li a7, 93\n ecall\n');
+  const [trial] = await machine.trials({trials: [{threads: [{regs: {a0: 1}}, {entry: 'two', regs: {a0: 2}}], turn: 10}]});
+  assert.deepEqual([trial.end, trial.threads.map(one => [one.end, one.regs && [one.regs[11], one.regs[12]]])], [{status: 1}, [[{status: 1}, [11n, 0n]], [{status: 2}, [22n, 22n]]]], 'the program ends with the status of thread 0');
+  for (const [threads, words] of [[[{}, {entry: 'nowhere'}], /no such label/], [[{}, {}], /needs an entry/], [[{regs: {sp: 4}}], /other than zero and sp/],
+    [[{}, {}, {}, {}, {}], /1 to 4/], [[], /1 to 4/]]) await assert.rejects(machine.step({thread: 0, threads, restart: true}), words);
+  await assert.rejects(machine.step({thread: 3, threads: TWO.map(one => ({...one, entry: one.entry && 'two'})), restart: true}), /no thread 3/);
+  await assert.rejects(machine.trials({trials: [{threads: [{}], order: [7]}]}), /Each turn/);
+  await assert.rejects(machine.step({thread: 0, drain: 0, threads: [{}], restart: true}), /stores: "wait"/);
+});
+const MESSAGE = (fence = '') => `.data\ndata: .dword 0\nflag: .dword 0\n.text\n.globl _start\n_start:\n la t0, data\n li t1, 42\n sd t1, 0(t0)\n${fence} li t1, 1\n sd t1, 8(t0)\n ld a2, 0(t0)\n li a0, 0\n li a7, 93\n ecall\n.globl reader\nreader:\n la t0, data\n ld a1, 8(t0)\n ld a2, 0(t0)\n li a0, 0\n li a7, 93\n ecall\n`;
+const READER = [{}, {entry: 'reader'}];
+test('stores that wait: another thread can see the flag before the data, unless a fence keeps the order', async () => {
+  await build(MESSAGE());
+  let state = await machine.step({thread: 0, threads: READER, stores: 'wait', restart: true});
+  for (let n = 0; n < 5; n++) state = await machine.step({thread: 0});
+  const data = BigInt(at(machine.built, 'data'));
+  assert.deepEqual(state.threads[0].waiting.map(({address, bytes}) => [address, word(bytes)]), [[data, 42n], [data + 8n, 1n]]);
+  assert.equal(word(memory(Number(data), 8)), 0n, 'memory has neither store');
+  state = await machine.step({thread: 0});
+  assert.equal(state.regs[12], 42n, 'a thread sees its own stores at once');
+  state = await machine.step({thread: 0, drain: 1});
+  assert.deepEqual([state.ran, state.threads[0].waiting.length], [0, 1]);
+  for (let n = 0; n < 4; n++) state = await machine.step({thread: 1});
+  assert.deepEqual([state.threads[1].regs[11], state.threads[1].regs[12]], [1n, 0n], 'the reader saw the flag and not the data');
+  const late = {threads: READER, stores: 'wait', order: [0, 0, 0, 0, 0, 0, {drain: 0, index: 1}, 1, 1, 1, 1]};
+  const reads = async () => (await machine.trials({trials: [late, {...late, stores: 'memory'}]})).map(({threads}) => [threads[1].regs[11], threads[1].regs[12]]);
+  assert.deepEqual(await reads(), [[1n, 0n], [1n, 42n]]);
+  await build(MESSAGE(' fence w, w\n'));
+  late.order = [0, 0, 0, 0, 0, 0, 0, 0, {drain: 0, index: 0}, 1, 1, 1, 1];
+  assert.deepEqual(await reads(), [[1n, 42n], [1n, 42n]], 'the fence sent the data first');
+});
+test('of two waiting stores to the same bytes the older reaches memory first, and an exit sends them all', async () => {
+  await build('.data\nx: .dword 0\n.text\n.globl _start\n_start:\n la t0, x\n li t1, 1\n sd t1, 0(t0)\n li t1, 2\n sd t1, 0(t0)\n li a0, 0\n li a7, 93\n ecall\n');
+  let state = await machine.step({thread: 0, threads: [{}], stores: 'wait', restart: true});
+  for (let n = 0; n < 5; n++) state = await machine.step({thread: 0});
+  state = await machine.step({thread: 0, drain: 1});
+  assert.deepEqual([state.threads[0].waiting.length, word(memory(at(machine.built, 'x'), 8))], [0, 2n]);
+  const [trial] = await machine.trials({trials: [{threads: [{}], stores: 'wait'}], memory: [{label: 'x', length: 8}]});
+  assert.equal(word(trial.memory[0].bytes), 2n);
+});
+test('translate walks the three levels of Sv39 to the real memory of an address, as the processor does', async () => {
+  const built = await build(LIST);
+  assert.equal(machine.translate({address: at(built, 'numbers')}).satp, null, 'no paused program');
+  await machine.step({restart: true});
+  const page = machine.translate({address: at(built, 'numbers'), map: true});
+  assert.deepEqual([page.mode, page.walk.map(({level}) => level), page.pageSize, page.fault], ['Sv39', [2, 1, 0], 4096, undefined]);
+  assert.deepEqual(page.walk[2].flags.filter(flag => 'RUV'.includes(flag)), ['V', 'R', 'U']);
+  assert.equal(page.walk[0].table, page.root);
+  for (const [i, row] of page.walk.entries()) {
+    assert.equal(row.index, Number(BigInt(at(built, 'numbers')) >> BigInt(12 + 9 * row.level) & 511n));
+    assert.equal(row.entryAddress, row.table + BigInt(row.index) * 8n);
+    assert.equal(word(machine.vm.physical(row.entryAddress, 8)), row.entry);
+    if (i < 2) assert.equal(page.walk[i + 1].table, (row.entry >> 10n) << 12n);
+  }
+  assert.deepEqual(machine.vm.physical(page.physical, 32), memory(at(built, 'numbers'), 32), 'the real memory holds the numbers');
+  const code = machine.translate({address: at(built, '_start')});
+  assert.ok(code.walk[2].flags.includes('X') && !code.walk[2].flags.includes('W'));
+  assert.deepEqual([machine.translate({address: 0x1000}).fault, machine.translate({address: 2 ** 40}).fault, machine.translate({address: at(built, 'room') + 8192}).fault], ['missing', 'address', 'missing']);
+  assert.equal(machine.translate({address: at(built, 'room') + 8192, map: true}).fault, undefined);
+});
+test('a step lists its traps: a system call, a page fault that Linux mends, and the one that ends a program', async () => {
+  await build('.data\nx: .dword 0\n.bss\n.align 12\nroom: .zero 8192\n.text\n.globl _start\n_start:\n la t0, room\n li t1, 4096\n add t0, t0, t1\n sd t1, 0(t0)\n csrr t2, sstatus\n li a7, 93\n ecall\n');
+  let state = await machine.step({restart: true});
+  for (let n = 0; n < 3; n++) state = await machine.step();
+  assert.deepEqual(state.traps, []);
+  state = await machine.step();
+  assert.deepEqual([state.ran, state.traps.map(({cause, interrupt}) => [cause, interrupt]), state.traps[0].value], [12, [[15, false]], BigInt(at(machine.built, 'room') + 4096)], 'a store page fault, mended');
+  state = await machine.step();
+  assert.deepEqual([state.end, state.crash.line, state.crash.cause, state.traps.map(({cause}) => cause)], [{signal: 4}, 13, 2, [2]]);
+  const ended = await machine.run({});
+  assert.deepEqual([ended.crash.line, ended.crash.cause], [13, 2]);
+  await build(wrap('li t0, 1'));
+  state = await machine.step({restart: true});
+  for (let n = 0; n < 3; n++) state = await machine.step();
+  assert.deepEqual(state.traps.map(({cause}) => cause), [8]);
+});
+test('after review: a crash at the first instruction names its own cause, not the page fault before it', async () => {
+  for (const [line, want] of [['ld a0, 0(zero)', [13, 0n]], ['ebreak', [3]]]) {
+    await build(`.globl _start\n_start:\n ${line}\n`);
+    const {crash} = await machine.run({});
+    assert.deepEqual([crash.cause, ...want.length > 1 ? [crash.value] : []], want, line);
+  }
+});
+test('after review: a drain sends every older store that shares bytes, also through another one', async () => {
+  await build('.data\nx: .dword 0\n.text\n.globl _start\n_start:\n la t0, x\n li t1, 0x11\n sw t1, 0(t0)\n li t1, 0x2222222222\n sd t1, 0(t0)\n li t1, 0x44\n sw t1, 4(t0)\n ld a1, 0(t0)\n li a0, 0\n li a7, 93\n ecall\n');
+  let state = await machine.step({thread: 0, threads: [{}], stores: 'wait', restart: true});
+  while (state.threads[0].waiting.length < 3) state = await machine.step({thread: 0});
+  state = await machine.step({thread: 0, drain: 2});
+  assert.deepEqual([state.threads[0].waiting.length, word(memory(at(machine.built, 'x'), 8))], [0, 0x4422222222n]);
+  state = await machine.step({thread: 0});
+  assert.equal(state.regs[11], 0x4422222222n);
+});
+test('after review: BigInt registers, a set-up kept from step to step, a moved trial, and a vector store', async () => {
+  await build(PLAIN);
+  let state = await machine.step({thread: 0, threads: [{regs: {a0: 5n}}, {entry: '_start', regs: {a1: 2n ** 63n}}], restart: true});
+  assert.deepEqual([state.threads[0].regs[10], state.threads[1].regs[11]], [5n, 2n ** 63n]);
+  state = await machine.step({thread: 1, restart: true});
+  assert.deepEqual([state.ran, state.threads[1].regs[11]], [6, 2n ** 63n], 'restart keeps the threads');
+  for (let n = 0; n < 8; n++) state = await machine.step({thread: 0});
+  for (let n = 0; n < 7; n++) state = await machine.step({thread: 1});
+  assert.equal(state.live, false);
+  state = await machine.step({thread: 0});
+  assert.deepEqual([state.live, state.ran], [true, 6], 'a step after the end begins again');
+  const [moved] = await machine.trials({trials: [{address: 0x200000, threads: TWO, turn: 20}], memory: [{label: 'count', length: 8}]});
+  assert.deepEqual([moved.end, word(moved.memory[0].bytes)], [{status: 0}, 2n]);
+  await build('.option arch, +v\n' + RETRY.replace('.globl other', '') + '.globl vector\nvector:\n la t0, count\n li t1, 1\n vsetvli t2, t1, e64\n vmv.v.i v1, 7\n vse64.v v1, (t0)\n li a7, 93\n ecall\n');
+  const [trial] = await machine.trials({trials: [{threads: [{}, {entry: 'vector'}], order: [0, 0, 0, 1, 1, 1, 1, 1, 1]}], memory: [{label: 'count', length: 8}]});
+  assert.equal(word(trial.memory[0].bytes), 8n, 'the sc failed after the vector store, and the retry added to 7');
+  assert.deepEqual(Object.values(machine.translate({address: 4096})).slice(1).every(value => value === null), true);
+});
+test('after review: a program without Linux refuses threads, in a step and in a trial, and has no page tables', async () => {
+  await bare(['j .', 'two:', 'j .']);
+  for (const trial of [{threads: [{}]}, {order: [0]}, {stores: 'wait'}, {turn: 2}]) await assert.rejects(machine.trials({trials: [trial]}), /no threads/);
+  for (const data of [{thread: 0}, {stores: 'wait'}, {threads: [{}]}, {drain: 0}]) await assert.rejects(machine.step(data), /no threads/);
+  await assert.rejects(async () => machine.translate({address: 0x80000000}), /no page tables/);
 });

@@ -262,9 +262,9 @@ export const totals = (manifest) => ({files: manifest.files.length,
 // - floats: the floating point registers in a state.
 // - vectors: the vector registers, vl and vtype in a state, and the vector and Zbb instructions.
 // - bare: build with machine 'bare', for a program that runs on a machine without Linux (INTERFACE.md, "Without Linux").
-export const FEATURES = Object.freeze(['assembly', 'console', 'interrupt', 'network', 'memory', 'files', 'floats', 'vectors', 'bare']);
+export const FEATURES = Object.freeze(['assembly', 'console', 'interrupt', 'network', 'memory', 'files', 'floats', 'vectors', 'bare', 'threads', 'pages', 'traps']);
 // The commands that go to the machine as they are. INTERFACE.md describes them.
-const MACHINE = ['build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'read', 'interrupt'];
+const MACHINE = ['build', 'run', 'step', 'trials', 'open', 'type', 'more', 'end', 'close', 'check', 'read', 'translate', 'interrupt'];
 
 // Plain words for a runtime that could not start or that stopped by itself.
 export function crashed(error, offline = false) {

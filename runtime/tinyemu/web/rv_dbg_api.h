@@ -16,12 +16,25 @@ EMSCRIPTEN_KEEPALIVE int rv_hit(void) { return dbg_hit; }
 /* watch the process that is running now */
 EMSCRIPTEN_KEEPALIVE void rv_watch(int on) { dbg_satp = on ? SATP_PPN(G->satp) : 0; }
 
+/* The traps of the last step, as the processor gave them to Linux (or to the boot loader):
+   their number, then a cause and a value for each, at most four. */
+static uint64_t dbg_traps[1 + 2 * 4];
+EMSCRIPTEN_KEEPALIVE uint64_t *rv_step_traps(void) { return dbg_traps; }
+static void dbg_trap(RISCVCPUState *s)
+{
+    uint64_t n = dbg_traps[0];
+    if (n >= 4) return;
+    dbg_traps[1 + 2 * n] = s->priv == PRV_M ? s->mcause : s->scause;
+    dbg_traps[2 + 2 * n] = s->priv == PRV_M ? s->mtval : s->stval;
+    dbg_traps[0] = n + 1;
+}
 /* One user instruction. 0 = done, 1 = the kernel is still working (system call):
    keep ticking until rv_hit(). A page fault or timer interrupt is not a step. */
 EMSCRIPTEN_KEEPALIVE int rv_step(void)
 {
     RISCVCPUState *s = G;
     int tries;
+    dbg_traps[0] = 0;
     if (!dbg_ours(s)) return -1;
     for (tries = 0; tries < 8; tries++) {
         uint64_t pc0 = s->pc;
@@ -29,6 +42,7 @@ EMSCRIPTEN_KEEPALIVE int rv_step(void)
         dbg_mode = DBG_STEP; dbg_hit = 0;
         riscv_cpu_interp64(s, 1);
         if (dbg_ours(s)) { dbg_mode = 0; return 0; }
+        dbg_trap(s);
         call = s->priv == PRV_S && s->scause == CAUSE_USER_ECALL;
         dbg_mode = DBG_USER; dbg_hit = 0;
         riscv_cpu_interp64(s, 2000000);
@@ -71,6 +85,20 @@ EMSCRIPTEN_KEEPALIVE int rv_mem(double vaddr, uint8_t *buf, int len, int wr, int
     }
     return i;
 }
+/* Real memory, for the page's look at the page tables: fewer bytes where there is no memory. */
+EMSCRIPTEN_KEEPALIVE int rv_phys(double paddr, uint8_t *buf, int len)
+{
+    uint64_t a = (uint64_t)paddr;
+    int i;
+    for (i = 0; i < len; i++, a++) {
+        uint8_t *p = phys_mem_get_ram_ptr(G->mem_map, a, 0);
+        if (!p) return i;
+        buf[i] = *p;
+    }
+    return i;
+}
+/* The reservation of lr: the page keeps one for each thread that it lets take turns. */
+EMSCRIPTEN_KEEPALIVE target_ulong *rv_res(void) { return &G->load_res; }
 /* trap CSRs for the privilege view: 0 mstatus 1 mepc 2 mcause 3 mtval 4 mtvec 5 sepc 6 scause 7 stval 8 stvec 9 satp */
 EMSCRIPTEN_KEEPALIVE uint64_t *rv_csrs(void)
 {
